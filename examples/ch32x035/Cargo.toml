@@ -17,8 +17,8 @@ embassy-executor = { version = "0.6.0", features = [
 ] }
 embassy-time = { version = "0.3.2" }
 
-qingke-rt = "*"
-qingke = "*"
+qingke-rt = "0.5"
+qingke = "0.5"
 
 panic-halt = "1.0"
 
