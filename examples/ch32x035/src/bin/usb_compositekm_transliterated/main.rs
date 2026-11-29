@@ -15,6 +15,7 @@ mod ch32x035_usbfs_device;
 mod generated;
 mod keyboard_gpio;
 mod keyboard_stub;
+mod smart_keymap;
 mod system_ch32x035;
 mod usb_desc;
 mod usbd_composite_km;

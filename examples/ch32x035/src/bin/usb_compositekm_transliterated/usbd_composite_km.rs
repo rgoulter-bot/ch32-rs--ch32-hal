@@ -19,7 +19,7 @@ pub static mut hid_report: KeymapHidReport = KeymapHidReport {
     keyboard: [0; 8],
     custom: [0; 6],
     consumer: [0; KEYMAP_HID_REPORT_CONSUMER_LEN],
-    mouse: KeymapHidReportMouse {
+    mouse: KeymapHidMouseReport {
         pressed_buttons: 0,
         x: 0,
         y: 0,
