@@ -14,6 +14,7 @@ mod ch32x035_it;
 mod ch32x035_usbfs_device;
 mod generated;
 mod keyboard_gpio;
+mod keyboard_led;
 mod keyboard_matrix;
 mod keyboard_stub;
 mod matrix_col_to_row;

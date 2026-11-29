@@ -100,7 +100,10 @@ pub unsafe fn TIM3_IRQHandler() {
         /* Handle keyboard scan data */
         KB_Scan_Handle();
 
-        // `keyboard_led_tick()` is under #ifdef KEYBOARD_LED_ENABLED: not enabled here.
+        // C: `#ifdef KEYBOARD_LED_ENABLED keyboard_led_tick();` (enabled here)
+        if crate::generated::KEYBOARD_LED_ENABLED {
+            crate::keyboard_led::keyboard_led_tick();
+        }
 
         if memcmp(addr_of!(KB_Data_Pack) as *const u8, addr_of!(PREV_KB_Data_Pack) as *const u8, 8) == 0
             && memcmp(
