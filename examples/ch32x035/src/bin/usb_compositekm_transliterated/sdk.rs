@@ -8,7 +8,7 @@ use core::fmt::Write;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use ch32_hal::pac;
-use ch32_hal::pac::{AFIO, EXTI, GPIOA, GPIOB, GPIOC, PFIC, RCC, SYSTICK, TIM3, USART1};
+use ch32_hal::pac::{AFIO, EXTI, FLASH, GPIOA, GPIOB, GPIOC, PFIC, RCC, SYSTICK, TIM3, USART1};
 
 use crate::system_ch32x035::SystemCoreClock;
 
@@ -170,6 +170,13 @@ pub unsafe fn NVIC_Init(init: &NVIC_InitTypeDef) {
 
 pub unsafe fn __enable_irq() {
     core::arch::asm!("csrs 0x800, {0}", in(reg) 0x88u32);
+}
+
+/* core_riscv.h: NVIC_SystemReset */
+const NVIC_KEY3: u32 = 0xBEEF0000;
+
+pub unsafe fn NVIC_SystemReset() {
+    PFIC.cfgr().write_value(pac::pfic::regs::Cfgr(NVIC_KEY3 | (1 << 7)));
 }
 
 pub unsafe fn __disable_irq() {
@@ -384,6 +391,71 @@ pub unsafe fn GPIO_WriteBit(GPIOx: pac::gpio::Gpio, pin: u32, bit_val: u8) {
     }
 }
 
+/* ch32x035_gpio.c: GPIO_PinRemapConfig */
+pub const GPIO_Remap_SWJ_Disable: u32 = 0x08300400;
+const DBGAFR_POSITION_MASK: u32 = 0x000F0000;
+const DBGAFR_SWJCFG_MASK: u32 = 0xF0FFFFFF;
+const DBGAFR_TIM1RP_MASK: u32 = 0x00400000;
+const DBGAFR_LOCATION_MASK: u32 = 0x00200000;
+const DBGAFR_NUMBITS_MASK: u32 = 0x00100000;
+
+pub unsafe fn GPIO_PinRemapConfig(remap: u32, new_state: FunctionalState) {
+    let mut tmpreg = AFIO.pcfr1().read().0;
+    let tmpmask = (remap & DBGAFR_POSITION_MASK) >> 0x10;
+    let tmp = remap & 0xFFFF;
+
+    /* Clear bit */
+    if remap & 0x08000000 == 0x08000000 {
+        /* 3bit */
+        if remap & (DBGAFR_LOCATION_MASK | DBGAFR_NUMBITS_MASK)
+            == (DBGAFR_LOCATION_MASK | DBGAFR_NUMBITS_MASK)
+        {
+            /* [26:24] SDI */
+            tmpreg &= DBGAFR_SWJCFG_MASK;
+            AFIO.pcfr1().write_value(pac::afio::regs::Pcfr1(
+                AFIO.pcfr1().read().0 & DBGAFR_SWJCFG_MASK,
+            ));
+        } else if remap & DBGAFR_TIM1RP_MASK == DBGAFR_TIM1RP_MASK {
+            /* [31:16] 3bit */
+            let tmp1 = 0x07u32 << 15;
+            tmpreg &= !tmp1;
+            if new_state != DISABLE {
+                tmpreg |= tmp << 15;
+            }
+            AFIO.pcfr1().write_value(pac::afio::regs::Pcfr1(tmpreg));
+            return;
+        } else if remap & (DBGAFR_LOCATION_MASK | DBGAFR_NUMBITS_MASK) == DBGAFR_LOCATION_MASK {
+            /* [31:16] 3bit */
+            let tmp1 = 0x07u32 << (tmpmask + 0x10);
+            tmpreg &= !tmp1;
+        } else {
+            /* [15:0] 3bit */
+            let tmp1 = 0x07u32 << tmpmask;
+            tmpreg &= !tmp1;
+        }
+    } else if remap & (DBGAFR_LOCATION_MASK | DBGAFR_NUMBITS_MASK)
+        == (DBGAFR_LOCATION_MASK | DBGAFR_NUMBITS_MASK)
+    {
+        /* [31:16] 2bit */
+        let tmp1 = 0x03u32 << (tmpmask + 0x10);
+        tmpreg &= !tmp1;
+    } else if remap & DBGAFR_NUMBITS_MASK == DBGAFR_NUMBITS_MASK {
+        /* [15:0] 2bit */
+        let tmp1 = 0x03u32 << tmpmask;
+        tmpreg &= !tmp1;
+    } else {
+        /* [31:0] 1bit */
+        tmpreg &= !(tmp << (((remap & 0x00FFFFFF) >> 0x15) * 0x10));
+    }
+
+    /* Set bit */
+    if new_state != DISABLE {
+        tmpreg |= tmp << (((remap & 0x00FFFFFF) >> 0x15) * 0x10);
+    }
+
+    AFIO.pcfr1().write_value(pac::afio::regs::Pcfr1(tmpreg));
+}
+
 pub unsafe fn GPIO_EXTILineConfig(port_source: u8, pin_source: u16) {
     let tmp = 0x03u32 << (0x02 * (pin_source & 0x0F));
     let r = AFIO.exticr((pin_source >> 0x04) as usize);
@@ -513,6 +585,44 @@ pub unsafe fn PWR_EnterSTOPMode(stop_entry: u8) {
         __WFE();
     }
     sctlr.write_value(pac::pfic::regs::Sctlr(sctlr.read().0 & !(1 << 2)));
+}
+
+/* ---- ch32x035_flash.c ---- */
+
+pub const Start_Mode_USER: u32 = 0x00000000;
+pub const Start_Mode_BOOT: u32 = 0x00004000;
+const FLASH_KEY1: u32 = 0x45670123;
+const FLASH_KEY2: u32 = 0xCDEF89AB;
+const CR_LOCK_Set: u32 = 0x00000080;
+
+/* ch32x035_flash.c: FLASH_Unlock */
+pub unsafe fn FLASH_Unlock() {
+    /* Authorize the FPEC of Bank1 Access */
+    FLASH.keyr().write_value(pac::flash::regs::Keyr(FLASH_KEY1));
+    FLASH.keyr().write_value(pac::flash::regs::Keyr(FLASH_KEY2));
+}
+
+/* ch32x035_flash.c: FLASH_Lock */
+pub unsafe fn FLASH_Lock() {
+    let r = FLASH.ctlr();
+    r.write_value(pac::flash::regs::Ctlr(r.read().0 | CR_LOCK_Set));
+}
+
+/* ch32x035_flash.c: SystemReset_StartMode */
+pub unsafe fn SystemReset_StartMode(mode: u32) {
+    FLASH_Unlock();
+
+    // PAC names BOOT_MODEKEYR (offset 0x28) `boot_modekeyp`.
+    FLASH.boot_modekeyp().write_value(pac::flash::regs::BootModekeyp(FLASH_KEY1));
+    FLASH.boot_modekeyp().write_value(pac::flash::regs::BootModekeyp(FLASH_KEY2));
+
+    let r = FLASH.statr();
+    r.write_value(pac::flash::regs::Statr(r.read().0 & !(1 << 14)));
+    if mode == Start_Mode_BOOT {
+        r.write_value(pac::flash::regs::Statr(r.read().0 | (1 << 14)));
+    }
+
+    FLASH_Lock();
 }
 
 /* ---- ch32x035_dbgmcu.c ---- */

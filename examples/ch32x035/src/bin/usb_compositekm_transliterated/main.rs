@@ -13,13 +13,13 @@ mod sdk;
 mod ch32x035_it;
 mod ch32x035_usbfs_device;
 mod generated;
+mod keyboard;
 mod keyboard_gpio;
 mod keyboard_led;
 mod keyboard_matrix;
 mod keyboard_split;
 mod keyboard_split_rx_dma;
 mod keyboard_split_tx_dma;
-mod keyboard_stub;
 mod matrix_col_to_row;
 mod matrix_row_to_col;
 mod smart_keymap;
@@ -28,8 +28,8 @@ mod usb_desc;
 mod usbd_composite_km;
 
 use ch32x035_usbfs_device::*;
-use keyboard_stub::KEYMAP_HID_REPORT_CONSUMER_LEN;
 use sdk::*;
+use smart_keymap::KEYMAP_HID_REPORT_CONSUMER_LEN;
 use system_ch32x035::*;
 use usbd_composite_km::*;
 

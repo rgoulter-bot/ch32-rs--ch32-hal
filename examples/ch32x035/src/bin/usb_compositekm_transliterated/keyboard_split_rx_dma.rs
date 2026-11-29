@@ -1,6 +1,8 @@
 //! keyboard_split_rx_dma.c: split-keyboard USART RX over DMA.
 #![allow(non_snake_case)]
 
+use core::ptr::addr_of_mut;
+
 use crate::smart_keymap::*;
 
 // C: keyboard_split_rx_dma.c: RX_BUFFER_SIZE
@@ -59,7 +61,10 @@ pub unsafe fn keyboard_split_usart_irq_handler() {
     // USART_ReceiveData (clear IDLE flag).
 
     // Process received data
-    keymap_split_receive_bytes(rx_buffers.rx_buffer[old_buffer as usize].as_mut_ptr(), rx_len);
+    keymap_split_receive_bytes(
+        addr_of_mut!(rx_buffers.rx_buffer[old_buffer as usize]) as *mut u8,
+        rx_len,
+    );
 }
 
 // C: keyboard_split_rx_dma.c: KEYBOARD_SPLIT_RX_DMA_IRQ_HANDLER
@@ -77,7 +82,10 @@ pub unsafe fn keyboard_split_rx_dma_irq_handler() {
     // MADDR switch to rx_buffer[current]; DMA_Cmd(ENABLE).
 
     // Process received data
-    keymap_split_receive_bytes(rx_buffers.rx_buffer[old_buffer as usize].as_mut_ptr(), rx_len);
+    keymap_split_receive_bytes(
+        addr_of_mut!(rx_buffers.rx_buffer[old_buffer as usize]) as *mut u8,
+        rx_len,
+    );
 
     // STUB: DMA_ClearITPendingBit(KEYBOARD_SPLIT_RX_TC_FLAG).
 }

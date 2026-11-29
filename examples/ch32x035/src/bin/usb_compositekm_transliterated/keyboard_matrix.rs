@@ -1,6 +1,8 @@
 //! keyboard_matrix.c: debounced matrix scan feeding the keymap.
 #![allow(non_snake_case, non_camel_case_types)]
 
+use core::ptr::addr_of_mut;
+
 use crate::generated::*;
 use crate::smart_keymap::*;
 
@@ -67,7 +69,7 @@ static mut current_raw_scan: [bool; KEYBOARD_MATRIX_KEY_COUNT] = [false; KEYBOAR
 static mut debounce_counter: [u8; KEYBOARD_MATRIX_KEY_COUNT] = [0; KEYBOARD_MATRIX_KEY_COUNT];
 
 pub unsafe fn keyboard_matrix_scan() {
-    keyboard_matrix_scan_raw(current_raw_scan.as_mut_ptr());
+    keyboard_matrix_scan_raw(addr_of_mut!(current_raw_scan) as *mut bool);
 
     for i in 0u32..KEYBOARD_MATRIX_KEY_COUNT as u32 {
         let i = i as usize;

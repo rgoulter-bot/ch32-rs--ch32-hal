@@ -4,8 +4,10 @@
 use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
 
 use crate::ch32x035_usbfs_device::*;
-use crate::keyboard_stub::*;
 use crate::printf;
+use crate::smart_keymap::{
+    KeymapHidMouseReport, KeymapHidReport, KEYMAP_HID_REPORT_CONSUMER_LEN,
+};
 use crate::sdk::*;
 use crate::system_ch32x035::*;
 
@@ -113,7 +115,7 @@ pub unsafe fn TIM3_IRQHandler() {
             ) == 0
             && memcmp(addr_of!(Mouse_Data_Pack) as *const u8, addr_of!(PREV_Mouse_Data_Pack) as *const u8, 4) == 0
         {
-            keymap_tick(addr_of_mut!(hid_report));
+            crate::smart_keymap::keymap_tick(addr_of_mut!(hid_report));
             copy_nonoverlapping(
                 addr_of!(hid_report.keyboard) as *const u8,
                 addr_of_mut!(KB_Data_Pack) as *mut u8,
@@ -139,9 +141,9 @@ pub unsafe fn TIM3_IRQHandler() {
  * @fn      KB_Scan_Init
  */
 pub unsafe fn KB_Scan_Init() {
-    keyboard_init();
+    crate::keyboard::keyboard_init();
 
-    keymap_init();
+    crate::smart_keymap::keymap_init();
 }
 
 /*********************************************************************

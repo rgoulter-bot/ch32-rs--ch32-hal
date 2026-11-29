@@ -1,6 +1,8 @@
 //! keyboard_split_tx_dma.c: split-keyboard USART TX over DMA.
 #![allow(non_snake_case)]
 
+use core::ptr::addr_of_mut;
+
 use crate::sdk::{__disable_irq, __enable_irq};
 use crate::smart_keymap::*;
 
@@ -35,7 +37,7 @@ pub unsafe fn keyboard_split_tx_dma_irq_handler() {
         tx_queue_tail = (tx_queue_tail + 1) & (TX_QUEUE_SIZE as u8 - 1);
 
         keymap_serialize_event(
-            transmit_dma_buffer.as_mut_ptr() as *mut u8,
+            addr_of_mut!(transmit_dma_buffer) as *mut u8,
             event_to_send,
         );
 
@@ -89,7 +91,7 @@ pub unsafe fn keyboard_split_write(ev: KeymapInputEvent) -> i32 {
 
             // Serialize the event into the DMA buffer
             keymap_serialize_event(
-                transmit_dma_buffer.as_mut_ptr() as *mut u8,
+                addr_of_mut!(transmit_dma_buffer) as *mut u8,
                 event_to_send,
             );
 

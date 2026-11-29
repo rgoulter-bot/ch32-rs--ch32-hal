@@ -3,6 +3,8 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
 pub const MESSAGE_BUFFER_LEN: usize = 4;
+// Full-header mirror: the C call graph only uses KEYMAP_CALLBACK_BOOTLOADER.
+#[allow(dead_code)]
 pub const KEYMAP_CALLBACK_RESET: u8 = 0;
 pub const KEYMAP_CALLBACK_BOOTLOADER: u8 = 1;
 pub const KEYMAP_HID_REPORT_KEYBOARD_LEN: usize = 8;
@@ -10,6 +12,8 @@ pub const KEYMAP_HID_REPORT_CUSTOM_LEN: usize = 6;
 pub const KEYMAP_HID_REPORT_CONSUMER_LEN: usize = 4;
 
 // C: smart_keymap.h: KeymapInputEventType (C enum: 32-bit)
+// (Full-header mirror: virtual variants unused by this call graph.)
+#[allow(dead_code)]
 #[repr(u32)]
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum KeymapInputEventType {
@@ -20,6 +24,8 @@ pub enum KeymapInputEventType {
 }
 
 // C: smart_keymap.h: BluetoothProfileCommand (C enum: 32-bit)
+// (Only used by the unused keymap_register_bluetooth_callback decl.)
+#[allow(dead_code)]
 #[repr(u32)]
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum BluetoothProfileCommand {
@@ -68,6 +74,8 @@ pub struct KeymapHidReport {
 // C: smart_keymap.h: `void (*callback_fn)(void)`
 pub type KeymapCallbackFn = Option<unsafe extern "C" fn()>;
 
+// Full-header mirror: the C call graph uses a subset of these.
+#[allow(dead_code)]
 #[link(name = "smart_keymap", kind = "static")]
 unsafe extern "C" {
     pub fn keymap_init();
