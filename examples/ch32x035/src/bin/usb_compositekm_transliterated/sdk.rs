@@ -8,7 +8,7 @@ use core::fmt::Write;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use ch32_hal::pac;
-use ch32_hal::pac::{AFIO, EXTI, GPIOB, GPIOC, PFIC, RCC, SYSTICK, TIM3, USART1};
+use ch32_hal::pac::{AFIO, EXTI, GPIOA, GPIOB, GPIOC, PFIC, RCC, SYSTICK, TIM3, USART1};
 
 use crate::system_ch32x035::SystemCoreClock;
 
@@ -23,6 +23,7 @@ pub const USBFS_IRQn: u32 = 45;
 /* RCC peripheral masks */
 pub const RCC_AHBPeriph_USBFS: u32 = 0x0000_1000;
 pub const RCC_APB2Periph_AFIO: u32 = 0x0000_0001;
+pub const RCC_APB2Periph_GPIOA: u32 = 0x0000_0004;
 pub const RCC_APB2Periph_GPIOB: u32 = 0x0000_0008;
 pub const RCC_APB2Periph_GPIOC: u32 = 0x0000_0010;
 pub const RCC_APB2Periph_USART1: u32 = 0x0000_4000;
@@ -57,9 +58,13 @@ pub const GPIO_PinSource11: u16 = 11;
 pub const GPIO_Pin_16: u32 = 0x0001_0000;
 pub const GPIO_Pin_17: u32 = 0x0002_0000;
 pub const GPIO_Mode_IN_FLOATING: u32 = 0x04;
+pub const GPIO_Mode_IPD: u32 = 0x28;
 pub const GPIO_Mode_IPU: u32 = 0x48;
+pub const GPIO_Mode_Out_PP: u32 = 0x10;
 pub const GPIO_Mode_AF_PP: u32 = 0x18;
 pub const GPIO_Speed_50MHz: u32 = 3;
+pub const Bit_RESET: u8 = 0;
+pub const Bit_SET: u8 = 1;
 
 /* TIM */
 pub const TIM_IT_Update: u16 = 0x0001;
@@ -249,6 +254,134 @@ pub unsafe fn GPIO_Init_GPIOB(init: &GPIO_InitTypeDef) {
         }
     }
     GPIOB.cfghr().write_value(pac::gpio::regs::Cfghr(tmpreg));
+}
+
+/* Full transliteration of the SDK's GPIO_Init (ch32x035_gpio.c), used by the
+ * keyboard code. Pins 0-7 go to CFGLR, 8-15 to CFGHR, 16+ to CFGXR. */
+static mut CFGHR_tmpA: u32 = 0x44444444;
+static mut CFGHR_tmpB: u32 = 0x44444444;
+static mut CFGHR_tmpC: u32 = 0x44444444;
+
+pub unsafe fn GPIO_Init(GPIOx: pac::gpio::Gpio, init: &GPIO_InitTypeDef) {
+    let mut currentmode = init.GPIO_Mode & 0x0F;
+    if init.GPIO_Mode & 0x10 != 0 {
+        currentmode |= init.GPIO_Speed;
+    }
+
+    if init.GPIO_Pin & 0x0000FF != 0 {
+        let mut tmpreg = GPIOx.cfglr().read().0;
+        for pinpos in 0..8u32 {
+            let pos = 1u32 << pinpos;
+            let currentpin = init.GPIO_Pin & pos;
+            if currentpin == pos {
+                let pos = pinpos << 2;
+                let pinmask = 0x0Fu32 << pos;
+                tmpreg &= !pinmask;
+                tmpreg |= currentmode << pos;
+                if init.GPIO_Mode == GPIO_Mode_IPD {
+                    GPIOx.bcr().write_value(pac::gpio::regs::Bcr(1 << pinpos));
+                } else if init.GPIO_Mode == GPIO_Mode_IPU {
+                    GPIOx.bshr().write_value(pac::gpio::regs::Bshr(1 << pinpos));
+                }
+            }
+        }
+        GPIOx.cfglr().write_value(pac::gpio::regs::Cfglr(tmpreg));
+    }
+
+    if init.GPIO_Pin & 0x00FF00 != 0 {
+        let mut tmpreg;
+        if read_volatile(0x1FFFF704 as *const u32) & 0x000000F0 == 0 {
+            tmpreg = if GPIOx.as_ptr() == GPIOA.as_ptr() {
+                read_volatile(addr_of!(CFGHR_tmpA))
+            } else if GPIOx.as_ptr() == GPIOB.as_ptr() {
+                read_volatile(addr_of!(CFGHR_tmpB))
+            } else {
+                read_volatile(addr_of!(CFGHR_tmpC))
+            };
+        } else {
+            tmpreg = GPIOx.cfghr().read().0;
+        }
+        for pinpos in 0..8u32 {
+            let pos = 1u32 << (pinpos + 0x08);
+            let currentpin = init.GPIO_Pin & pos;
+            if currentpin == pos {
+                let pos = pinpos << 2;
+                let pinmask = 0x0Fu32 << pos;
+                tmpreg &= !pinmask;
+                tmpreg |= currentmode << pos;
+                if init.GPIO_Mode == GPIO_Mode_IPD {
+                    GPIOx.bcr().write_value(pac::gpio::regs::Bcr(1 << (pinpos + 0x08)));
+                }
+                if init.GPIO_Mode == GPIO_Mode_IPU {
+                    GPIOx.bshr().write_value(pac::gpio::regs::Bshr(1 << (pinpos + 0x08)));
+                }
+            }
+        }
+        GPIOx.cfghr().write_value(pac::gpio::regs::Cfghr(tmpreg));
+        // NOTE: the C condition here is `(*p) & (0xF0) == 0`; `==` binds
+        // tighter than `&`, so it is `(*p) & 0`, always false: the SDK never
+        // writes the shadow back. Replicated as written.
+        if read_volatile(0x1FFFF704 as *const u32) & ((0x000000F0u32 == 0) as u32) != 0 {
+            if GPIOx.as_ptr() == GPIOA.as_ptr() {
+                write_volatile(addr_of_mut!(CFGHR_tmpA), tmpreg);
+            } else if GPIOx.as_ptr() == GPIOB.as_ptr() {
+                write_volatile(addr_of_mut!(CFGHR_tmpB), tmpreg);
+            } else {
+                write_volatile(addr_of_mut!(CFGHR_tmpC), tmpreg);
+            }
+        }
+    }
+
+    if init.GPIO_Pin > 0x00FFFF {
+        let mut tmpreg = GPIOx.cfgxr().read().0;
+        for pinpos in 0..8u32 {
+            let pos = 1u32 << (pinpos + 0x10);
+            let currentpin = init.GPIO_Pin & pos;
+            if currentpin == pos {
+                let pos = pinpos << 2;
+                let pinmask = 0x0Fu32 << pos;
+                tmpreg &= !pinmask;
+                tmpreg |= currentmode << pos;
+                if init.GPIO_Mode == GPIO_Mode_IPD {
+                    GPIOx.bcr().write_value(pac::gpio::regs::Bcr(1 << (pinpos + 0x10)));
+                }
+                if init.GPIO_Mode == GPIO_Mode_IPU {
+                    GPIOx.bsxr().write_value(pac::gpio::regs::Bsxr(1 << pinpos));
+                }
+            }
+        }
+        GPIOx.cfgxr().write_value(pac::gpio::regs::Cfgxr(tmpreg));
+    }
+}
+
+/* ch32x035_gpio.c: GPIO_SetBits */
+pub unsafe fn GPIO_SetBits(GPIOx: pac::gpio::Gpio, pin: u32) {
+    GPIOx.bshr().write_value(pac::gpio::regs::Bshr(pin & 0x0000FFFF));
+    GPIOx.bsxr().write_value(pac::gpio::regs::Bsxr((pin & 0xFFFF0000) >> 0x10));
+}
+
+/* ch32x035_gpio.c: GPIO_ResetBits */
+pub unsafe fn GPIO_ResetBits(GPIOx: pac::gpio::Gpio, pin: u32) {
+    GPIOx.bcr().write_value(pac::gpio::regs::Bcr(pin));
+}
+
+/* ch32x035_gpio.c: GPIO_ReadInputDataBit */
+pub unsafe fn GPIO_ReadInputDataBit(GPIOx: pac::gpio::Gpio, pin: u32) -> u8 {
+    if GPIOx.indr().read().0 & pin != Bit_RESET as u32 {
+        Bit_SET
+    } else {
+        Bit_RESET
+    }
+}
+
+/* ch32x035_gpio.c: GPIO_WriteBit */
+pub unsafe fn GPIO_WriteBit(GPIOx: pac::gpio::Gpio, pin: u32, bit_val: u8) {
+    if bit_val != Bit_RESET {
+        GPIOx.bshr().write_value(pac::gpio::regs::Bshr(pin & 0x0000FFFF));
+        GPIOx.bsxr().write_value(pac::gpio::regs::Bsxr((pin & 0xFFFF0000) >> 0x10));
+    } else {
+        GPIOx.bcr().write_value(pac::gpio::regs::Bcr(pin));
+    }
 }
 
 pub unsafe fn GPIO_EXTILineConfig(port_source: u8, pin_source: u16) {
