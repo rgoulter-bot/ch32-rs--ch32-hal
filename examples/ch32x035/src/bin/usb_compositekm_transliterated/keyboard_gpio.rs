@@ -66,6 +66,8 @@ pub unsafe fn keyboard_gpio_reset(gpio_source: KeyboardGpio) {
 }
 
 // C: keyboard_gpio.c: keyboard_gpio_is_set
+// (Unused by the call graph, as in the C build; kept to mirror the file.)
+#[allow(dead_code)]
 pub unsafe fn keyboard_gpio_is_set(gpio_source: KeyboardGpio) -> bool {
     let gpio = to_ch32x_gpio(gpio_source);
     GPIO_ReadInputDataBit(gpio.port, gpio.pin) == Bit_SET

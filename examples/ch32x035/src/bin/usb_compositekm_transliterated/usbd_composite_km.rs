@@ -194,7 +194,7 @@ pub unsafe fn KB_Sleep_Wakeup_Cfg() {
  * @fn      KB_Scan
  */
 pub unsafe fn KB_Scan() {
-    keyboard_matrix_scan();
+    crate::keyboard_matrix::keyboard_matrix_scan();
     write_volatile(addr_of_mut!(KB_Scan_Done), 1);
 }
 
