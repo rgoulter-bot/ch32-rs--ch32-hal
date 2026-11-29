@@ -54,7 +54,10 @@ pub unsafe fn key_state_changed(index: u32, new_state: bool) {
     keymap_register_input_event(ev);
 
     // C: `#ifdef KEYBOARD_SPLIT keyboard_split_write(ev);`
-    // Off for this board (generated::KEYBOARD_SPLIT_ENABLED == false).
+    // (Off for this board: generated::KEYBOARD_SPLIT_ENABLED == false.)
+    if KEYBOARD_SPLIT_ENABLED {
+        crate::keyboard_split_tx_dma::keyboard_split_write(ev);
+    }
 }
 
 // C: keyboard_matrix.c: keyboard_matrix_scan (function statics lifted out)
