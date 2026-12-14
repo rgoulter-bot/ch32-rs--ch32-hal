@@ -64,7 +64,6 @@ pub const GPIO_Mode_Out_PP: u32 = 0x10;
 pub const GPIO_Mode_AF_PP: u32 = 0x18;
 pub const GPIO_Speed_50MHz: u32 = 3;
 pub const Bit_RESET: u8 = 0;
-pub const Bit_SET: u8 = 1;
 
 /* TIM */
 pub const TIM_IT_Update: u16 = 0x0001;
@@ -370,15 +369,6 @@ pub unsafe fn GPIO_SetBits(GPIOx: pac::gpio::Gpio, pin: u32) {
 /* ch32x035_gpio.c: GPIO_ResetBits */
 pub unsafe fn GPIO_ResetBits(GPIOx: pac::gpio::Gpio, pin: u32) {
     GPIOx.bcr().write_value(pac::gpio::regs::Bcr(pin));
-}
-
-/* ch32x035_gpio.c: GPIO_ReadInputDataBit */
-pub unsafe fn GPIO_ReadInputDataBit(GPIOx: pac::gpio::Gpio, pin: u32) -> u8 {
-    if GPIOx.indr().read().0 & pin != Bit_RESET as u32 {
-        Bit_SET
-    } else {
-        Bit_RESET
-    }
 }
 
 /* ch32x035_gpio.c: GPIO_WriteBit */

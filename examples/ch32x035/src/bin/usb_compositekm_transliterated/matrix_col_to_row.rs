@@ -4,18 +4,18 @@
 #![allow(non_snake_case)]
 
 use crate::generated::*;
-use crate::keyboard_gpio::*;
+use crate::keyboard_gpio::KeyboardGpio;
 use crate::matrix_coordinate::KeyboardMatrixCoordinate;
 use crate::sdk::*;
 
 // C: col_to_row.c: init_column
 pub unsafe fn init_column(col: KeyboardGpio) {
-    keyboard_gpio_configure_ipu(col);
+    col.configure_pull_up();
 }
 
 // C: col_to_row.c: init_row
 pub unsafe fn init_row(row: KeyboardGpio) {
-    keyboard_gpio_configure_output(row);
+    row.configure_output();
 }
 
 // C: col_to_row.c: keyboard_matrix_init
@@ -31,7 +31,7 @@ pub unsafe fn keyboard_matrix_init() {
     // Rows
     for i in 0u8..KEYBOARD_MATRIX_ROW_COUNT as u8 {
         init_row(keyboard_matrix_rows[i as usize]);
-        keyboard_gpio_set(keyboard_matrix_rows[i as usize]);
+        keyboard_matrix_rows[i as usize].set_high();
     }
 
     // Cols
@@ -48,7 +48,7 @@ pub unsafe fn keyboard_matrix_scan_column_for_row(
     let col = keyboard_matrix_cols[usize::from(index.column)];
 
     if let Some(keymap_index) = index.keymap_index(&keymap_indices) {
-        *scan_buf.add(keymap_index) = keyboard_gpio_is_reset(col);
+        *scan_buf.add(keymap_index) = col.is_low();
     }
 }
 
@@ -56,7 +56,7 @@ pub unsafe fn keyboard_matrix_scan_column_for_row(
 pub unsafe fn keyboard_matrix_scan_row(row_index: u8, scan_buf: *mut bool) {
     let row = keyboard_matrix_rows[row_index as usize];
 
-    keyboard_gpio_reset(row);
+    row.set_low();
     Delay_Us(5);
 
     for column_index in 0u8..KEYBOARD_MATRIX_COL_COUNT as u8 {
@@ -67,7 +67,7 @@ pub unsafe fn keyboard_matrix_scan_row(row_index: u8, scan_buf: *mut bool) {
         keyboard_matrix_scan_column_for_row(index, scan_buf);
     }
 
-    keyboard_gpio_set(row);
+    row.set_high();
 }
 
 // C: col_to_row.c: keyboard_matrix_scan_raw
@@ -81,7 +81,7 @@ pub unsafe fn keyboard_matrix_scan_raw(scan_buf: *mut bool) {
 pub unsafe fn keyboard_matrix_is_sw_1_1_pressed() -> bool {
     let col = keyboard_matrix_cols[0];
     let row = keyboard_matrix_rows[0];
-    keyboard_gpio_reset(row);
+    row.set_low();
     Delay_Us(5);
-    keyboard_gpio_is_reset(col)
+    col.is_low()
 }
