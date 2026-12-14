@@ -50,6 +50,35 @@ pub struct KeymapInputEvent {
     pub value: u16,
 }
 
+impl KeymapInputEvent {
+    pub fn from_key_state(index: u32, pressed: bool) -> Self {
+        Self {
+            event_type: if pressed {
+                KeymapInputEventType::KeymapEventPress
+            } else {
+                KeymapInputEventType::KeymapEventRelease
+            },
+            value: index as u16,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_key_state_to_the_ffi_event() {
+        for (index, pressed, event_type, value) in [
+            (0, true, 0, 0), (47, false, 1, 47),
+            (65535, false, 1, 65535), (65536, true, 0, 0),
+        ] {
+            let event = KeymapInputEvent::from_key_state(index, pressed);
+            assert_eq!((event.event_type as u32, event.value), (event_type, value));
+        }
+    }
+}
+
 // C: smart_keymap.h: KeymapHidMouseReport
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -76,7 +105,7 @@ pub type KeymapCallbackFn = Option<unsafe extern "C" fn()>;
 
 // Full-header mirror: the C call graph uses a subset of these.
 #[allow(dead_code)]
-#[link(name = "smart_keymap", kind = "static")]
+#[cfg_attr(not(test), link(name = "smart_keymap", kind = "static"))]
 unsafe extern "C" {
     pub fn keymap_init();
     pub fn keymap_set_ms_per_tick(ms_per_tick: u8);

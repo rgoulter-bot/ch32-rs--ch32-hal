@@ -35,16 +35,7 @@ pub unsafe fn keyboard_matrix_is_sw_1_1_pressed() -> bool {
 
 // C: keyboard_matrix.c: key_state_changed
 pub unsafe fn key_state_changed(index: u32, new_state: bool) {
-    // C initializes `.event_type = 0` (KeymapEventPress) then assigns.
-    let mut ev = KeymapInputEvent {
-        event_type: KeymapInputEventType::KeymapEventPress,
-        value: index as u16,
-    };
-    if new_state {
-        ev.event_type = KeymapInputEventType::KeymapEventPress;
-    } else {
-        ev.event_type = KeymapInputEventType::KeymapEventRelease;
-    }
+    let ev = KeymapInputEvent::from_key_state(index, new_state);
     keymap_register_input_event(ev);
 
     // C: `#ifdef KEYBOARD_SPLIT keyboard_split_write(ev);`
