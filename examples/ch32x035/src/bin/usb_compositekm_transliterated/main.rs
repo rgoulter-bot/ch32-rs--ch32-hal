@@ -12,6 +12,7 @@ use panic_halt as _;
 mod sdk;
 mod ch32x035_it;
 mod ch32x035_usbfs_device;
+mod debounce;
 mod generated;
 mod keyboard;
 mod keyboard_gpio;

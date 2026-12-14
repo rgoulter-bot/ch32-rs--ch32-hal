@@ -73,19 +73,14 @@ pub unsafe fn keyboard_matrix_scan() {
 
     for i in 0u32..KEYBOARD_MATRIX_KEY_COUNT as u32 {
         let i = i as usize;
-        if current_raw_scan[i] == debounced_state[i] {
-            debounce_counter[i] = 0;
-        } else {
-            if current_raw_scan[i] != previous_raw_scan[i] {
-                debounce_counter[i] = 0;
-            } else {
-                debounce_counter[i] += 1;
-            }
-
-            if debounce_counter[i] >= 5 {
-                key_state_changed(i as u32, current_raw_scan[i]);
-                debounced_state[i] = current_raw_scan[i];
-            }
+        let raw = current_raw_scan[i];
+        let (count, changed) = crate::debounce::sample(
+            debounced_state[i], previous_raw_scan[i], raw, debounce_counter[i],
+        );
+        debounce_counter[i] = count;
+        if changed {
+            key_state_changed(i as u32, raw);
+            debounced_state[i] = current_raw_scan[i];
         }
 
         previous_raw_scan[i] = current_raw_scan[i];
