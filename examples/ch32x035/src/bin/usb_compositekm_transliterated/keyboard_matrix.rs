@@ -6,14 +6,6 @@ use core::ptr::addr_of_mut;
 use crate::generated::*;
 use crate::smart_keymap::*;
 
-// C: keyboard_matrix.h: keyboard_matrix_coordinate_t
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct KeyboardMatrixCoordinate {
-    pub row: u8,
-    pub column: u8,
-}
-
 // C: keyboard_matrix.c: keyboard_matrix_init / keyboard_matrix_scan_raw /
 // keyboard_matrix_is_sw_1_1_pressed are defined in the matrix implementation
 // selected by KEYBOARD_MATRIX_IMPL_ROW_TO_COL.

@@ -22,6 +22,7 @@ mod keyboard_split;
 mod keyboard_split_rx_dma;
 mod keyboard_split_tx_dma;
 mod matrix_col_to_row;
+mod matrix_coordinate;
 mod matrix_row_to_col;
 mod smart_keymap;
 mod system_ch32x035;

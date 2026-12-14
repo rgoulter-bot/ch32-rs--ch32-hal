@@ -4,7 +4,7 @@
 
 use crate::generated::*;
 use crate::keyboard_gpio::*;
-use crate::keyboard_matrix::KeyboardMatrixCoordinate;
+use crate::matrix_coordinate::KeyboardMatrixCoordinate;
 use crate::sdk::*;
 
 // C: row_to_col.c: init_column
@@ -44,13 +44,10 @@ pub unsafe fn keyboard_matrix_scan_row_for_column(
     index: KeyboardMatrixCoordinate,
     scan_buf: *mut bool,
 ) {
-    let row_index = index.row;
-    let column_index = index.column;
-    let row = keyboard_matrix_rows[row_index as usize];
+    let row = keyboard_matrix_rows[usize::from(index.row)];
 
-    let keymap_index = keymap_indices[row_index as usize][column_index as usize];
-    if keymap_index >= 0 {
-        *scan_buf.add(keymap_index as usize) = keyboard_gpio_is_reset(row);
+    if let Some(keymap_index) = index.keymap_index(&keymap_indices) {
+        *scan_buf.add(keymap_index) = keyboard_gpio_is_reset(row);
     }
 }
 
