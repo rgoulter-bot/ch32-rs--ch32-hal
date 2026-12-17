@@ -173,10 +173,11 @@ pub unsafe fn KB_Sleep_Wakeup_Cfg() {
     EXTI_Init(&EXTI_InitStructure);
 
     // EXTI->INTENR |= MR0 | MR1 | MR3 | MR11
-    let intenr = ch32_hal::pac::EXTI.intenr();
-    intenr.write_value(ch32_hal::pac::exti::regs::Intenr(
-        intenr.read().0 | EXTI_INTENR_MR0 | EXTI_INTENR_MR1 | EXTI_INTENR_MR3 | EXTI_INTENR_MR11,
-    ));
+    ch32_hal::pac::EXTI.intenr().modify(|w| {
+        for line in [0, 1, 3, 11] {
+            w.set_mr(line, true);
+        }
+    });
 }
 
 /*********************************************************************

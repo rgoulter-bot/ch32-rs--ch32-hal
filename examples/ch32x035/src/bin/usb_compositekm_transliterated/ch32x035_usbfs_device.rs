@@ -8,9 +8,8 @@
 use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
 
 use ch32_hal::pac;
-use ch32_hal::pac::usb::regs::{
-    UepCtrl, UepDma, UepMod, UdevCtrl, UsbBaseCtrl, UsbDevAd, UsbIntEn, UsbIntFg,
-};
+use ch32_hal::pac::usb::vals::{EpRxResponse, EpTxResponse};
+use ch32_hal::pac::usb::regs::{UepDma, UepMod, UsbBaseCtrl, UsbDevAd, UsbIntFg};
 use ch32_hal::pac::usb::Usbd;
 use ch32_hal::pac::{AFIO, GPIOC, USBFS};
 
@@ -39,33 +38,8 @@ pub const USBFSD_UEP_BUF_MOD: u8 = 0x01;
 pub const DEF_UEP_DMA_LOAD: u8 = 0;
 pub const DEF_UEP_CPY_LOAD: u8 = 1;
 
-pub const USB_IOEN: u32 = 0x0000_0080;
-pub const USB_PHY_V33: u32 = 0x0000_0040;
-pub const UDP_PUE_MASK: u32 = 0x0000_000C;
-pub const UDP_PUE_DISABLE: u32 = 0x0000_0000;
-pub const UDP_PUE_35UA: u32 = 0x0000_0004;
-pub const UDP_PUE_10K: u32 = 0x0000_0008;
-pub const UDP_PUE_1K5: u32 = 0x0000_000C;
-pub const UDM_PUE_MASK: u32 = 0x0000_0003;
-pub const UDM_PUE_DISABLE: u32 = 0x0000_0000;
-pub const UDM_PUE_35UA: u32 = 0x0000_0001;
-pub const UDM_PUE_10K: u32 = 0x0000_0002;
-pub const UDM_PUE_1K5: u32 = 0x0000_0003;
-
 /* ch32x035_usb.h USBFS bits */
-const USBFS_UC_DEV_PU_EN: u8 = 0x20;
-const USBFS_UC_INT_BUSY: u8 = 0x08;
-const USBFS_UC_RESET_SIE: u8 = 0x04;
-const USBFS_UC_CLR_ALL: u8 = 0x02;
-const USBFS_UC_DMA_EN: u8 = 0x01;
-const USBFS_UIE_SUSPEND: u8 = 0x04;
-const USBFS_UIE_TRANSFER: u8 = 0x02;
-const USBFS_UIE_BUS_RST: u8 = 0x01;
 const USBFS_UDA_GP_BIT: u8 = 0x80;
-const USBFS_UMS_SUSPEND: u8 = 0x04;
-const USBFS_UIF_SUSPEND: u8 = 0x04;
-const USBFS_UIF_TRANSFER: u8 = 0x02;
-const USBFS_UIF_BUS_RST: u8 = 0x01;
 const USBFS_UIS_TOG_OK: u8 = 0x40;
 const USBFS_UIS_TOKEN_MASK: u8 = 0x30;
 const USBFS_UIS_TOKEN_OUT: u8 = 0x00;
@@ -73,20 +47,12 @@ const USBFS_UIS_TOKEN_SOF: u8 = 0x10;
 const USBFS_UIS_TOKEN_IN: u8 = 0x20;
 const USBFS_UIS_TOKEN_SETUP: u8 = 0x30;
 const USBFS_UIS_ENDP_MASK: u8 = 0x0F;
-const USBFS_UD_PD_DIS: u8 = 0x80;
-const USBFS_UD_PORT_EN: u8 = 0x01;
 const USBFS_UEP1_TX_EN: u8 = 0x40;
 const USBFS_UEP2_TX_EN: u8 = 0x04;
 const USBFS_UEP3_TX_EN: u8 = 0x40;
 const USBFS_UEP_T_TOG: u8 = 1 << 6;
 const USBFS_UEP_T_RES_MASK: u8 = 3 << 0;
 const USBFS_UEP_T_RES_ACK: u8 = 0 << 1;
-const USBFS_UEP_T_RES_NAK: u8 = 1 << 1;
-const USBFS_UEP_T_RES_STALL: u8 = 3 << 0;
-const USBFS_UEP_R_TOG: u8 = 1 << 7;
-const USBFS_UEP_R_RES_ACK: u8 = 0 << 3;
-const USBFS_UEP_R_RES_NAK: u8 = 1 << 3;
-const USBFS_UEP_R_RES_STALL: u8 = 3 << 2;
 
 /* Variable Definition */
 pub static mut USBFS_DevConfig: u8 = 0;
@@ -117,14 +83,6 @@ unsafe fn ep0_buf() -> *mut u8 {
     addr_of_mut!(USBFS_EP0_Buf) as *mut u8
 }
 
-unsafe fn uep_ctrl_h_rd(n: usize) -> u8 {
-    usbfsd().uep01234_ctrl(n).read().0
-}
-
-unsafe fn uep_ctrl_h_wr(n: usize, v: u8) {
-    usbfsd().uep01234_ctrl(n).write_value(UepCtrl(v));
-}
-
 unsafe fn uep_tx_len_wr(n: usize, v: u16) {
     write_volatile(usbfsd().as_ptr().cast::<u8>().add(0x20 + n * 4).cast::<u16>(), v);
 }
@@ -152,10 +110,13 @@ pub unsafe fn USBFS_Device_Endp_Init() {
     d.uep0123_dma(2).write_value(UepDma(addr_of_mut!(USBFS_EP2_Buf) as usize as u32));
     d.uep0123_dma(3).write_value(UepDma(addr_of_mut!(USBFS_EP3_Buf) as usize as u32));
 
-    uep_ctrl_h_wr(0, USBFS_UEP_R_RES_ACK | USBFS_UEP_T_RES_NAK);
-    uep_ctrl_h_wr(1, USBFS_UEP_T_RES_NAK);
-    uep_ctrl_h_wr(2, USBFS_UEP_T_RES_NAK);
-    uep_ctrl_h_wr(3, USBFS_UEP_T_RES_NAK);
+    d.uep01234_ctrl(0).write(|w| {
+        w.set_r_res(EpRxResponse::ACK);
+        w.set_t_res(EpTxResponse::NAK);
+    });
+    d.uep01234_ctrl(1).write(|w| w.set_t_res(EpTxResponse::NAK));
+    d.uep01234_ctrl(2).write(|w| w.set_t_res(EpTxResponse::NAK));
+    d.uep01234_ctrl(3).write(|w| w.set_t_res(EpTxResponse::NAK));
 
     /* Clear End-points Busy Status */
     let mut i: u8 = 0;
@@ -184,14 +145,6 @@ pub unsafe fn GPIO_USB_INIT() {
     });
 }
 
-unsafe fn afio_ctlr_rd() -> u32 {
-    AFIO.ctlr().read().0
-}
-
-unsafe fn afio_ctlr_wr(v: u32) {
-    AFIO.ctlr().write_value(pac::afio::regs::Ctlr(v));
-}
-
 /*********************************************************************
  * @fn      USBFS_Device_Init
  */
@@ -201,35 +154,52 @@ pub unsafe fn USBFS_Device_Init(sta: FunctionalState, VDD_Voltage: PWR_VDD) {
         GPIO_USB_INIT();
 
         if VDD_Voltage == PWR_VDD_5V {
-            afio_ctlr_wr(
-                (afio_ctlr_rd() & !(UDP_PUE_MASK | UDM_PUE_MASK | USB_PHY_V33))
-                    | UDP_PUE_10K
-                    | USB_IOEN,
-            );
+            AFIO.ctlr().modify(|w| {
+                w.set_udp_pue(2);
+                w.set_udm_pue(0);
+                w.set_usb_phy_v33(false);
+                w.set_usb_ioen(true);
+            });
         } else {
-            afio_ctlr_wr(
-                (afio_ctlr_rd() & !(UDP_PUE_MASK | UDM_PUE_MASK))
-                    | USB_PHY_V33
-                    | UDP_PUE_1K5
-                    | USB_IOEN,
-            );
+            AFIO.ctlr().modify(|w| {
+                w.set_udp_pue(3);
+                w.set_udm_pue(0);
+                w.set_usb_phy_v33(true);
+                w.set_usb_ioen(true);
+            });
         }
 
         d.ctrl().write_value(UsbBaseCtrl(0x00));
         USBFS_Device_Endp_Init();
 
         d.dev_ad().write_value(UsbDevAd(0x00));
-        d.ctrl()
-            .write_value(UsbBaseCtrl(USBFS_UC_DEV_PU_EN | USBFS_UC_INT_BUSY | USBFS_UC_DMA_EN));
+        d.ctrl().write(|w| {
+            w.set_dev_pu_en(true);
+            w.set_int_busy(true);
+            w.set_dma_en(true);
+        });
         d.int_fg().write_value(UsbIntFg(0xff));
-        d.udev_ctrl().write_value(UdevCtrl(USBFS_UD_PD_DIS | USBFS_UD_PORT_EN));
-        d.int_en()
-            .write_value(UsbIntEn(USBFS_UIE_SUSPEND | USBFS_UIE_BUS_RST | USBFS_UIE_TRANSFER));
+        d.udev_ctrl().write(|w| {
+            w.set_pd_dis(true);
+            w.set_port_en(true);
+        });
+        d.int_en().write(|w| {
+            w.set_suspend(true);
+            w.set_bus_rst(true);
+            w.set_transfer(true);
+        });
 
         NVIC_EnableIRQ(USBFS_IRQn);
     } else {
-        afio_ctlr_wr(afio_ctlr_rd() & !(UDP_PUE_MASK | UDM_PUE_MASK | USB_IOEN));
-        d.ctrl().write_value(UsbBaseCtrl(USBFS_UC_RESET_SIE | USBFS_UC_CLR_ALL));
+        AFIO.ctlr().modify(|w| {
+            w.set_udp_pue(0);
+            w.set_udm_pue(0);
+            w.set_usb_ioen(false);
+        });
+        d.ctrl().write(|w| {
+            w.set_reset_sie(true);
+            w.set_clr_all(true);
+        });
         Delay_Us(10);
         d.ctrl().write_value(UsbBaseCtrl(0x00));
         NVIC_DisableIRQ(USBFS_IRQn);
@@ -386,8 +356,9 @@ pub unsafe fn USBFS_Endp_DataUp(endp: u8, pbuf: *mut u8, len: u16, mod_: u8) -> 
 
 unsafe fn ep_in_complete(ep: u8) {
     let n = ep as usize;
-    uep_ctrl_h_wr(n, (uep_ctrl_h_rd(n) & !USBFS_UEP_T_RES_MASK) | USBFS_UEP_T_RES_NAK);
-    uep_ctrl_h_wr(n, uep_ctrl_h_rd(n) ^ USBFS_UEP_T_TOG);
+    let d = usbfsd();
+    d.uep01234_ctrl(n).modify(|w| w.set_t_res(EpTxResponse::NAK));
+    d.uep01234_ctrl(n).modify(|w| w.set_t_tog(!w.t_tog()));
     let slot = addr_of_mut!(IN_STATE[n]);
     write_volatile(slot, read_volatile(slot).after_in());
 }
@@ -409,22 +380,25 @@ pub unsafe fn USBFS_IRQHandler() {
     static mut EP0: ControlTransfer = ControlTransfer::new(SetupRequest::decode([0; 8]));
     let control = &mut *addr_of_mut!(EP0);
     let d = usbfsd();
-    let intflag: u8;
+    let intflag: UsbIntFg;
     let intst: u8;
     let mut errflag: u8;
     let mut len: u16;
 
-    intflag = d.int_fg().read().0;
+    intflag = d.int_fg().read();
     intst = d.int_st().read().0;
 
-    if intflag & USBFS_UIF_TRANSFER != 0 {
+    if intflag.transfer() {
         match intst & USBFS_UIS_TOKEN_MASK {
             /* data-in stage processing */
             USBFS_UIS_TOKEN_IN => match intst & (USBFS_UIS_TOKEN_MASK | USBFS_UIS_ENDP_MASK) {
                 /* end-point 0 data in interrupt */
                 TOKEN_IN_EP0 => {
                     if control.finished() {
-                        uep_ctrl_h_wr(0, USBFS_UEP_R_TOG | USBFS_UEP_R_RES_ACK);
+                        d.uep01234_ctrl(0).write(|w| {
+                            w.set_r_tog(true);
+                            w.set_r_res(EpRxResponse::ACK);
+                        });
                     }
 
                     if (control.request.request_type & USB_REQ_TYP_MASK)
@@ -438,7 +412,7 @@ pub unsafe fn USBFS_IRQHandler() {
                                 copy_nonoverlapping(packet.as_ptr(), ep0_buf(), packet.len());
                                 len = control.advance_in(packet.len() as u16);
                                 uep_tx_len_wr(0, len);
-                                uep_ctrl_h_wr(0, uep_ctrl_h_rd(0) ^ USBFS_UEP_T_TOG);
+                                d.uep01234_ctrl(0).modify(|w| w.set_t_tog(!w.t_tog()));
                             }
                             USB_SET_ADDRESS => {
                                 d.dev_ad().write_value(UsbDevAd(
@@ -485,17 +459,22 @@ pub unsafe fn USBFS_IRQHandler() {
 
                     if control.finished() {
                         uep_tx_len_wr(0, 0);
-                        uep_ctrl_h_wr(0, USBFS_UEP_T_TOG | USBFS_UEP_T_RES_ACK);
+                        d.uep01234_ctrl(0).write(|w| {
+                            w.set_t_tog(true);
+                            w.set_t_res(EpTxResponse::ACK);
+                        });
                     }
                 }
                 _ => {}
             },
             /* Setup stage processing */
             USBFS_UIS_TOKEN_SETUP => {
-                uep_ctrl_h_wr(
-                    0,
-                    USBFS_UEP_T_TOG | USBFS_UEP_T_RES_NAK | USBFS_UEP_R_TOG | USBFS_UEP_R_RES_NAK,
-                );
+                d.uep01234_ctrl(0).write(|w| {
+                    w.set_t_tog(true);
+                    w.set_t_res(EpTxResponse::NAK);
+                    w.set_r_tog(true);
+                    w.set_r_res(EpRxResponse::NAK);
+                });
 
                 /* Store All Setup Values */
                 // The SETUP token supplies eight bytes in the aligned EP0 DMA buffer.
@@ -563,9 +542,9 @@ pub unsafe fn USBFS_IRQHandler() {
                                 if (req_value & 0xFF) as u8 == USB_REQ_FEAT_ENDP_HALT {
                                     /* Clear End-point Feature */
                                     match (req_index & 0xFF) as u8 {
-                                        EP1_IN => uep_ctrl_h_wr(1, USBFS_UEP_T_RES_NAK),
-                                        EP2_IN => uep_ctrl_h_wr(2, USBFS_UEP_T_RES_NAK),
-                                        EP3_IN => uep_ctrl_h_wr(3, USBFS_UEP_T_RES_NAK),
+                                        EP1_IN => d.uep01234_ctrl(1).write(|w| w.set_t_res(EpTxResponse::NAK)),
+                                        EP2_IN => d.uep01234_ctrl(2).write(|w| w.set_t_res(EpTxResponse::NAK)),
+                                        EP3_IN => d.uep01234_ctrl(3).write(|w| w.set_t_res(EpTxResponse::NAK)),
                                         _ => {
                                             errflag = 0xFF;
                                         }
@@ -598,18 +577,9 @@ pub unsafe fn USBFS_IRQHandler() {
                                 /* Set Endpoint Feature */
                                 if (req_value & 0xFF) as u8 == USB_REQ_FEAT_ENDP_HALT {
                                     match (req_index & 0xFF) as u8 {
-                                        EP1_IN => uep_ctrl_h_wr(
-                                            1,
-                                            (uep_ctrl_h_rd(1) & !USBFS_UEP_T_RES_MASK) | USBFS_UEP_T_RES_STALL,
-                                        ),
-                                        EP2_IN => uep_ctrl_h_wr(
-                                            2,
-                                            (uep_ctrl_h_rd(2) & !USBFS_UEP_T_RES_MASK) | USBFS_UEP_T_RES_STALL,
-                                        ),
-                                        EP3_IN => uep_ctrl_h_wr(
-                                            3,
-                                            (uep_ctrl_h_rd(3) & !USBFS_UEP_T_RES_MASK) | USBFS_UEP_T_RES_STALL,
-                                        ),
+                                        EP1_IN => d.uep01234_ctrl(1).modify(|w| w.set_t_res(EpTxResponse::STALL)),
+                                        EP2_IN => d.uep01234_ctrl(2).modify(|w| w.set_t_res(EpTxResponse::STALL)),
+                                        EP3_IN => d.uep01234_ctrl(3).modify(|w| w.set_t_res(EpTxResponse::STALL)),
                                         _ => {
                                             errflag = 0xFF;
                                         }
@@ -641,15 +611,15 @@ pub unsafe fn USBFS_IRQHandler() {
                                 }
                             } else if (req_type & USB_REQ_RECIP_MASK) == USB_REQ_RECIP_ENDP {
                                 if (req_index & 0xFF) as u8 == EP1_IN {
-                                    if (uep_ctrl_h_rd(1) & USBFS_UEP_T_RES_MASK) == USBFS_UEP_T_RES_STALL {
+                                    if d.uep01234_ctrl(1).read().t_res() == EpTxResponse::STALL {
                                         write_volatile(ep0_buf(), 0x01);
                                     }
                                 } else if (req_index & 0xFF) as u8 == EP2_IN {
-                                    if (uep_ctrl_h_rd(2) & USBFS_UEP_T_RES_MASK) == USBFS_UEP_T_RES_STALL {
+                                    if d.uep01234_ctrl(2).read().t_res() == EpTxResponse::STALL {
                                         write_volatile(ep0_buf(), 0x01);
                                     }
                                 } else if (req_index & 0xFF) as u8 == EP3_IN {
-                                    if (uep_ctrl_h_rd(3) & USBFS_UEP_T_RES_MASK) == USBFS_UEP_T_RES_STALL {
+                                    if d.uep01234_ctrl(3).read().t_res() == EpTxResponse::STALL {
                                         write_volatile(ep0_buf(), 0x01);
                                     }
                                 } else {
@@ -671,25 +641,33 @@ pub unsafe fn USBFS_IRQHandler() {
                  * else correct */
                 if errflag == 0xFF {
                     /* if one request not support, return stall */
-                    uep_ctrl_h_wr(
-                        0,
-                        USBFS_UEP_T_TOG
-                            | USBFS_UEP_T_RES_STALL
-                            | USBFS_UEP_R_TOG
-                            | USBFS_UEP_R_RES_STALL,
-                    );
+                    d.uep01234_ctrl(0).write(|w| {
+                        w.set_t_tog(true);
+                        w.set_t_res(EpTxResponse::STALL);
+                        w.set_r_tog(true);
+                        w.set_r_res(EpRxResponse::STALL);
+                    });
                 } else {
                     /* end-point 0 data Tx/Rx */
                     if control.request.request_type & DEF_UEP_IN != 0 {
                         len = control.advance_in(DEF_USBD_UEP0_SIZE as u16);
                         uep_tx_len_wr(0, len);
-                        uep_ctrl_h_wr(0, USBFS_UEP_T_TOG | USBFS_UEP_T_RES_ACK);
+                        d.uep01234_ctrl(0).write(|w| {
+                            w.set_t_tog(true);
+                            w.set_t_res(EpTxResponse::ACK);
+                        });
                     } else {
                         if control.finished() {
                             uep_tx_len_wr(0, 0);
-                            uep_ctrl_h_wr(0, USBFS_UEP_T_TOG | USBFS_UEP_T_RES_ACK);
+                            d.uep01234_ctrl(0).write(|w| {
+                                w.set_t_tog(true);
+                                w.set_t_res(EpTxResponse::ACK);
+                            });
                         } else {
-                            uep_ctrl_h_wr(0, USBFS_UEP_R_TOG | USBFS_UEP_R_RES_ACK);
+                            d.uep01234_ctrl(0).write(|w| {
+                                w.set_r_tog(true);
+                                w.set_r_res(EpRxResponse::ACK);
+                            });
                         }
                     }
                 }
@@ -699,8 +677,8 @@ pub unsafe fn USBFS_IRQHandler() {
             _ => {}
         }
 
-        d.int_fg().write_value(UsbIntFg(USBFS_UIF_TRANSFER));
-    } else if intflag & USBFS_UIF_BUS_RST != 0 {
+        d.int_fg().write(|w| w.set_transfer(true));
+    } else if intflag.bus_rst() {
         /* usb reset interrupt processing */
         write_volatile(addr_of_mut!(USBFS_DevConfig), 0);
         write_volatile(addr_of_mut!(USBFS_DevAddr), 0);
@@ -709,12 +687,12 @@ pub unsafe fn USBFS_IRQHandler() {
 
         d.dev_ad().write_value(UsbDevAd(0));
         USBFS_Device_Endp_Init();
-        d.int_fg().write_value(UsbIntFg(USBFS_UIF_BUS_RST));
-    } else if intflag & USBFS_UIF_SUSPEND != 0 {
-        d.int_fg().write_value(UsbIntFg(USBFS_UIF_SUSPEND));
+        d.int_fg().write(|w| w.set_bus_rst(true));
+    } else if intflag.suspend() {
+        d.int_fg().write(|w| w.set_suspend(true));
 
         /* usb suspend interrupt processing */
-        if d.mis_st().read().0 & USBFS_UMS_SUSPEND != 0 {
+        if d.mis_st().read().suspend() {
             write_volatile(
                 addr_of_mut!(USBFS_DevSleepStatus),
                 read_volatile(addr_of!(USBFS_DevSleepStatus)) | 0x02,
@@ -731,7 +709,7 @@ pub unsafe fn USBFS_IRQHandler() {
         }
     } else {
         /* other interrupts */
-        d.int_fg().write_value(UsbIntFg(intflag));
+        d.int_fg().write_value(intflag);
     }
 }
 
@@ -744,17 +722,29 @@ pub unsafe fn USBFS_Send_Resume() {
     if PWR_VDD_SupplyVoltage() == PWR_VDD_5V {
         GPIOC.bsxr().write_value(Bsxr(0x0002_0001));
         GPIOC.cfgxr().write_value(Cfgxr((GPIOC.cfgxr().read().0 & !0x0000_00FF) | 0x0000_0088));
-        afio_ctlr_wr((afio_ctlr_rd() & !UDP_PUE_10K) | UDM_PUE_10K);
+        AFIO.ctlr().modify(|w| {
+            w.set_udp_pue(w.udp_pue() & 1);
+            w.set_udm_pue(w.udm_pue() | 2);
+        });
         Delay_Ms(8);
-        afio_ctlr_wr((afio_ctlr_rd() & !UDM_PUE_10K) | UDP_PUE_10K);
+        AFIO.ctlr().modify(|w| {
+            w.set_udm_pue(w.udm_pue() & 1);
+            w.set_udp_pue(w.udp_pue() | 2);
+        });
         GPIOC.cfgxr().write_value(Cfgxr((GPIOC.cfgxr().read().0 & !0x0000_00FF) | 0x0000_0084));
         GPIOC.bsxr().write_value(Bsxr(0x0001_0002));
     } else {
         GPIOC.bsxr().write_value(Bsxr(0x0002_0001));
         GPIOC.cfgxr().write_value(Cfgxr((GPIOC.cfgxr().read().0 & !0x0000_00FF) | 0x0000_0088));
-        afio_ctlr_wr((afio_ctlr_rd() & !UDP_PUE_1K5) | UDM_PUE_1K5);
+        AFIO.ctlr().modify(|w| {
+            w.set_udp_pue(0);
+            w.set_udm_pue(3);
+        });
         Delay_Ms(8);
-        afio_ctlr_wr((afio_ctlr_rd() & !UDM_PUE_1K5) | UDP_PUE_1K5);
+        AFIO.ctlr().modify(|w| {
+            w.set_udm_pue(0);
+            w.set_udp_pue(3);
+        });
         GPIOC.cfgxr().write_value(Cfgxr((GPIOC.cfgxr().read().0 & !0x0000_00FF) | 0x0000_0084));
         GPIOC.bsxr().write_value(Bsxr(0x0001_0002));
     }
