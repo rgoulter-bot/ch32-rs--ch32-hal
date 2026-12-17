@@ -1,7 +1,7 @@
 //! usbd_composite_km.c: USB keyboard and mouse processing.
 #![allow(non_snake_case, non_upper_case_globals, dead_code)]
 
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use critical_section::Mutex;

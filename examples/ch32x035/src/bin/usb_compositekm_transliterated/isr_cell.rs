@@ -38,4 +38,31 @@ impl<const N: usize> DmaBuf<N> {
     pub fn as_mut_ptr(&self) -> *mut u8 {
         self.0.get().cast()
     }
+
+    pub fn read_byte(&self, index: usize) -> u8 {
+        assert!(index < N);
+        // SAFETY: in bounds; the pointer is derived from the buffer itself.
+        unsafe { core::ptr::read_volatile(self.as_mut_ptr().add(index)) }
+    }
+
+    pub fn write_byte(&self, index: usize, value: u8) {
+        assert!(index < N);
+        // SAFETY: in bounds; the pointer is derived from the buffer itself.
+        unsafe { core::ptr::write_volatile(self.as_mut_ptr().add(index), value) }
+    }
+
+    /// Copies `src` to the start of the buffer.
+    pub fn copy_from(&self, src: &[u8]) {
+        assert!(src.len() <= N);
+        // SAFETY: in bounds, and `src` cannot overlap the DMA buffer's storage
+        // because that is only reachable through this type's raw pointers.
+        unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), self.as_mut_ptr(), src.len()) }
+    }
+
+    /// Reads the first eight bytes (a SETUP packet) with one volatile read.
+    pub fn read_setup(&self) -> [u8; 8] {
+        const { assert!(N >= 8) };
+        // SAFETY: N >= 8, and the buffer is word-aligned.
+        unsafe { core::ptr::read_volatile(self.as_mut_ptr().cast::<[u8; 8]>()) }
+    }
 }

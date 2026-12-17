@@ -97,12 +97,40 @@ unsafe fn usbfsd() -> Usbd {
     Usbd::from_ptr(USBFS.as_ptr())
 }
 
-fn ep0_buf() -> *mut u8 {
-    USBFS_EP0_Buf.as_mut_ptr()
-}
+/// A device endpoint number.
+#[derive(Clone, Copy)]
+struct Endpoint(u8);
 
-unsafe fn uep_tx_len_wr(n: usize, v: u16) {
-    write_volatile(usbfsd().as_ptr().cast::<u8>().add(0x20 + n * 4).cast::<u16>(), v);
+impl Endpoint {
+    const EP0: Endpoint = Endpoint(DEF_UEP0);
+
+    /// The IN endpoint with this address (0x81..0x83), if the device has it.
+    fn from_in_address(addr: u8) -> Option<Endpoint> {
+        match addr {
+            EP1_IN => Some(Endpoint(DEF_UEP1)),
+            EP2_IN => Some(Endpoint(DEF_UEP2)),
+            EP3_IN => Some(Endpoint(DEF_UEP3)),
+            _ => None,
+        }
+    }
+
+    /// UEPn_TX_LEN is 16-bit in hardware but 8-bit in the PAC, so write it
+    /// directly as 16 bits.
+    unsafe fn set_tx_len(self, len: u16) {
+        write_volatile(usbfsd().as_ptr().cast::<u8>().add(0x20 + self.0 as usize * 4).cast::<u16>(), len);
+    }
+
+    unsafe fn clear_halt(self) {
+        usbfsd().uep01234_ctrl(self.0 as usize).write(|w| w.set_t_res(EpTxResponse::NAK));
+    }
+
+    unsafe fn halt(self) {
+        usbfsd().uep01234_ctrl(self.0 as usize).modify(|w| w.set_t_res(EpTxResponse::STALL));
+    }
+
+    unsafe fn is_halted(self) -> bool {
+        usbfsd().uep01234_ctrl(self.0 as usize).read().t_res() == EpTxResponse::STALL
+    }
 }
 
 /* Interrupt Service Routine: wired to the PAC `USBFS` vector in main.rs */
@@ -430,9 +458,9 @@ pub unsafe fn USBFS_IRQHandler() {
                         match control.request.code {
                             USB_GET_DESCRIPTOR => {
                                 let packet = control.stage_descriptor();
-                                copy_nonoverlapping(packet.as_ptr(), ep0_buf(), packet.len());
+                                USBFS_EP0_Buf.copy_from(packet);
                                 len = control.advance_in(packet.len() as u16);
-                                uep_tx_len_wr(0, len);
+                                Endpoint::EP0.set_tx_len(len);
                                 d.uep01234_ctrl(0).modify(|w| w.set_t_tog(!w.t_tog()));
                             }
                             USB_SET_ADDRESS => {
@@ -463,7 +491,7 @@ pub unsafe fn USBFS_IRQHandler() {
                             if (req_type & USB_REQ_TYP_MASK) == USB_REQ_TYP_CLASS {
                                 match control.request.code {
                                     HID_SET_REPORT => {
-                                        KB_LED_Cur_Status.store(read_volatile(ep0_buf()), Ordering::Relaxed);
+                                        KB_LED_Cur_Status.store(USBFS_EP0_Buf.read_byte(0), Ordering::Relaxed);
                                         control.limit(0);
                                     }
                                     _ => {}
@@ -476,7 +504,7 @@ pub unsafe fn USBFS_IRQHandler() {
                     }
 
                     if control.finished() {
-                        uep_tx_len_wr(0, 0);
+                        Endpoint::EP0.set_tx_len(0);
                         d.uep01234_ctrl(0).write(|w| {
                             w.set_t_tog(true);
                             w.set_t_res(EpTxResponse::ACK);
@@ -496,7 +524,7 @@ pub unsafe fn USBFS_IRQHandler() {
 
                 /* Store All Setup Values */
                 // The SETUP token supplies eight bytes in the aligned EP0 DMA buffer.
-                let request = SetupRequest::decode(read_volatile(ep0_buf().cast::<[u8; 8]>()));
+                let request = SetupRequest::decode(USBFS_EP0_Buf.read_setup());
                 *control = ControlTransfer::new(request);
                 len = 0;
                 errflag = 0;
@@ -509,7 +537,7 @@ pub unsafe fn USBFS_IRQHandler() {
                         match HID_SETTINGS.get_mut().handle(request) {
                             HidReply::Status => {}
                             HidReply::Byte(byte) => {
-                                write_volatile(ep0_buf(), byte);
+                                USBFS_EP0_Buf.write_byte(0, byte);
                                 len = 1;
                             }
                             HidReply::Stall => errflag = 0xFF,
@@ -524,7 +552,7 @@ pub unsafe fn USBFS_IRQHandler() {
                                 control.select_descriptor(bytes);
                                 let packet = control.stage_descriptor();
                                 len = packet.len() as u16;
-                                copy_nonoverlapping(packet.as_ptr(), ep0_buf(), packet.len());
+                                USBFS_EP0_Buf.copy_from(packet);
                             } else {
                                 errflag = 0xFF;
                                 control.limit(0);
@@ -536,7 +564,7 @@ pub unsafe fn USBFS_IRQHandler() {
                         }
                         /* Get usb configuration now set */
                         USB_GET_CONFIGURATION => {
-                            write_volatile(ep0_buf(), USBFS_DevConfig.load(Ordering::Relaxed));
+                            USBFS_EP0_Buf.write_byte(0, USBFS_DevConfig.load(Ordering::Relaxed));
                             control.limit(1);
                         }
                         /* Set usb configuration to use */
@@ -560,11 +588,9 @@ pub unsafe fn USBFS_IRQHandler() {
                             } else if (req_type & USB_REQ_RECIP_MASK) == USB_REQ_RECIP_ENDP {
                                 if (req_value & 0xFF) as u8 == USB_REQ_FEAT_ENDP_HALT {
                                     /* Clear End-point Feature */
-                                    match (req_index & 0xFF) as u8 {
-                                        EP1_IN => d.uep01234_ctrl(1).write(|w| w.set_t_res(EpTxResponse::NAK)),
-                                        EP2_IN => d.uep01234_ctrl(2).write(|w| w.set_t_res(EpTxResponse::NAK)),
-                                        EP3_IN => d.uep01234_ctrl(3).write(|w| w.set_t_res(EpTxResponse::NAK)),
-                                        _ => {
+                                    match Endpoint::from_in_address((req_index & 0xFF) as u8) {
+                                        Some(ep) => ep.clear_halt(),
+                                        None => {
                                             errflag = 0xFF;
                                         }
                                     }
@@ -595,11 +621,9 @@ pub unsafe fn USBFS_IRQHandler() {
                             } else if (req_type & USB_REQ_RECIP_MASK) == USB_REQ_RECIP_ENDP {
                                 /* Set Endpoint Feature */
                                 if (req_value & 0xFF) as u8 == USB_REQ_FEAT_ENDP_HALT {
-                                    match (req_index & 0xFF) as u8 {
-                                        EP1_IN => d.uep01234_ctrl(1).modify(|w| w.set_t_res(EpTxResponse::STALL)),
-                                        EP2_IN => d.uep01234_ctrl(2).modify(|w| w.set_t_res(EpTxResponse::STALL)),
-                                        EP3_IN => d.uep01234_ctrl(3).modify(|w| w.set_t_res(EpTxResponse::STALL)),
-                                        _ => {
+                                    match Endpoint::from_in_address((req_index & 0xFF) as u8) {
+                                        Some(ep) => ep.halt(),
+                                        None => {
                                             errflag = 0xFF;
                                         }
                                     }
@@ -613,36 +637,31 @@ pub unsafe fn USBFS_IRQHandler() {
                         /* This request allows the host to select another setting for the
                          * specified interface  */
                         USB_GET_INTERFACE => {
-                            write_volatile(ep0_buf(), 0x00);
+                            USBFS_EP0_Buf.write_byte(0, 0x00);
                             control.limit(1);
                         }
                         USB_SET_INTERFACE => {}
                         /* host get status of specified device/interface/end-points */
                         USB_GET_STATUS => {
-                            write_volatile(ep0_buf(), 0x00);
-                            write_volatile(ep0_buf().add(1), 0x00);
+                            USBFS_EP0_Buf.write_byte(0, 0x00);
+                            USBFS_EP0_Buf.write_byte(1, 0x00);
 
                             if (req_type & USB_REQ_RECIP_MASK) == USB_REQ_RECIP_DEVICE {
                                 if USBFS_DevSleepStatus.load(Ordering::Relaxed) & 0x01 != 0 {
-                                    write_volatile(ep0_buf(), 0x02);
+                                    USBFS_EP0_Buf.write_byte(0, 0x02);
                                 } else {
-                                    write_volatile(ep0_buf(), 0x00);
+                                    USBFS_EP0_Buf.write_byte(0, 0x00);
                                 }
                             } else if (req_type & USB_REQ_RECIP_MASK) == USB_REQ_RECIP_ENDP {
-                                if (req_index & 0xFF) as u8 == EP1_IN {
-                                    if d.uep01234_ctrl(1).read().t_res() == EpTxResponse::STALL {
-                                        write_volatile(ep0_buf(), 0x01);
+                                match Endpoint::from_in_address((req_index & 0xFF) as u8) {
+                                    Some(ep) => {
+                                        if ep.is_halted() {
+                                            USBFS_EP0_Buf.write_byte(0, 0x01);
+                                        }
                                     }
-                                } else if (req_index & 0xFF) as u8 == EP2_IN {
-                                    if d.uep01234_ctrl(2).read().t_res() == EpTxResponse::STALL {
-                                        write_volatile(ep0_buf(), 0x01);
+                                    None => {
+                                        errflag = 0xFF;
                                     }
-                                } else if (req_index & 0xFF) as u8 == EP3_IN {
-                                    if d.uep01234_ctrl(3).read().t_res() == EpTxResponse::STALL {
-                                        write_volatile(ep0_buf(), 0x01);
-                                    }
-                                } else {
-                                    errflag = 0xFF;
                                 }
                             } else {
                                 errflag = 0xFF;
@@ -670,14 +689,14 @@ pub unsafe fn USBFS_IRQHandler() {
                     /* end-point 0 data Tx/Rx */
                     if control.request.request_type & DEF_UEP_IN != 0 {
                         len = control.advance_in(DEF_USBD_UEP0_SIZE as u16);
-                        uep_tx_len_wr(0, len);
+                        Endpoint::EP0.set_tx_len(len);
                         d.uep01234_ctrl(0).write(|w| {
                             w.set_t_tog(true);
                             w.set_t_res(EpTxResponse::ACK);
                         });
                     } else {
                         if control.finished() {
-                            uep_tx_len_wr(0, 0);
+                            Endpoint::EP0.set_tx_len(0);
                             d.uep01234_ctrl(0).write(|w| {
                                 w.set_t_tog(true);
                                 w.set_t_res(EpTxResponse::ACK);
