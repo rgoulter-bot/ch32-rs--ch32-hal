@@ -100,6 +100,7 @@ pub struct KeymapHidReport {
     pub mouse: KeymapHidMouseReport,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct UsbPackets {
     pub keyboard: [u8; KEYMAP_HID_REPORT_KEYBOARD_LEN],
     pub consumer: [u8; KEYMAP_HID_REPORT_CONSUMER_LEN],

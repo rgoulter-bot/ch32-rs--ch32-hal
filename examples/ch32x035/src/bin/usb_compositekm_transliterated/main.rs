@@ -3,7 +3,8 @@
 #![no_main]
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
+use core::cell::Cell;
+use core::sync::atomic::Ordering;
 
 use ch32_hal as _;
 use panic_halt as _;
@@ -17,6 +18,7 @@ mod ch32x035_it;
 mod ch32x035_usbfs_device;
 mod debounce;
 mod generated;
+mod isr_cell;
 mod keyboard;
 mod keyboard_gpio;
 mod keyboard_led;
@@ -34,6 +36,7 @@ mod usbd_composite_km;
 
 use ch32x035_usbfs_device::*;
 use sdk::*;
+use smart_keymap::UsbPackets;
 use system_ch32x035::*;
 use usbd_composite_km::*;
 
@@ -49,30 +52,34 @@ impl<const N: usize> ReportSender<N> {
         Self { submitted: [0; N], endpoint, policy }
     }
 
-    // Buffers are shared with TIM3. Keep volatile comparisons and avoid
-    // borrowing the underlying arrays across an interrupt.
-    unsafe fn poll(
-        &mut self,
-        current: *mut [u8; N],
-        previous: *mut [u8; N],
-    ) {
-        // Snapshot, arm and acknowledge one endpoint without USBFS or TIM3
-        // interrupting the foreground halfway through the operation.
-        critical_section::with(|_| {
-            if read_volatile(addr_of!(USBFS_DevEnumStatus)) == 0 {
+    // Reports are shared with TIM3, so snapshot, arm and acknowledge one
+    // endpoint inside a critical section; no USBFS or TIM3 interrupt can
+    // change the reports or IN state halfway through.
+    fn poll(&mut self, field: fn(&mut UsbPackets) -> &mut [u8; N]) {
+        critical_section::with(|cs| {
+            if USBFS_DevEnumStatus.load(Ordering::Relaxed) == 0 {
                 return;
             }
-            let slot = addr_of_mut!(IN_STATE[self.endpoint as usize]);
-            let state = read_volatile(slot);
+            let snapshot = |packets: &critical_section::Mutex<Cell<UsbPackets>>| {
+                let mut copy = packets.borrow(cs).get();
+                *field(&mut copy)
+            };
+            let state = in_state(cs, self.endpoint);
             if state == transfer::InState::Complete {
-                copy_nonoverlapping(self.submitted.as_ptr(), previous.cast(), N);
-                write_volatile(slot, transfer::InState::Idle);
-            } else if state.should_submit(|| self.policy.should_send(
-                memcmp(current.cast(), previous.cast(), N) != 0,
-                || memcmp(current.cast(), [0; N].as_ptr(), N) != 0,
-            )) {
-                self.submitted = read_volatile(current);
-                USBFS_Endp_DataUp(self.endpoint, self.submitted.as_mut_ptr(), N as u16, DEF_UEP_CPY_LOAD);
+                let mut acknowledged = ACKNOWLEDGED.borrow(cs).get();
+                *field(&mut acknowledged) = self.submitted;
+                ACKNOWLEDGED.borrow(cs).set(acknowledged);
+                set_in_state(cs, self.endpoint, transfer::InState::Idle);
+            } else if state.should_submit(|| {
+                let current = snapshot(&CURRENT);
+                self.policy.should_send(current != snapshot(&ACKNOWLEDGED), || current != [0; N])
+            }) {
+                self.submitted = snapshot(&CURRENT);
+                // SAFETY: `submitted` is valid for N bytes, and the endpoint
+                // registers are only touched inside this critical section.
+                unsafe {
+                    USBFS_Endp_DataUp(cs, self.endpoint, self.submitted.as_mut_ptr(), N as u16, DEF_UEP_CPY_LOAD);
+                }
             }
         });
     }
@@ -92,7 +99,7 @@ unsafe fn main() -> ! {
     SystemCoreClockUpdate();
     Delay_Init();
     USART_Printf_Init(115200);
-    printf!("SystemClk:{}\r\n", read_volatile(addr_of!(SystemCoreClock)));
+    printf!("SystemClk:{}\r\n", system_core_clock());
     printf!("ChipID:{:08x}\r\n", DBGMCU_GetCHIPID());
 
     /* Initialize GPIO for keyboard scan */
@@ -112,10 +119,10 @@ unsafe fn main() -> ! {
     let mut mouse = ReportSender::new(DEF_UEP2, ReportPolicy::RepeatNonzero);
     let mut consumer = ReportSender::new(DEF_UEP3, ReportPolicy::OnChange);
     loop {
-        if read_volatile(addr_of!(USBFS_DevEnumStatus)) != 0 {
-            kb.poll(addr_of_mut!(CURRENT.keyboard), addr_of_mut!(ACKNOWLEDGED.keyboard));
-            mouse.poll(addr_of_mut!(CURRENT.mouse), addr_of_mut!(ACKNOWLEDGED.mouse));
-            consumer.poll(addr_of_mut!(CURRENT.consumer), addr_of_mut!(ACKNOWLEDGED.consumer));
+        if USBFS_DevEnumStatus.load(Ordering::Relaxed) != 0 {
+            kb.poll(|p| &mut p.keyboard);
+            mouse.poll(|p| &mut p.mouse);
+            consumer.poll(|p| &mut p.consumer);
 
             /* Handle keyboard lighting */
             KB_LED_Handle();

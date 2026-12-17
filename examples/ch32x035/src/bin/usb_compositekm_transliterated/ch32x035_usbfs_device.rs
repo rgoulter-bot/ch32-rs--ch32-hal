@@ -5,7 +5,11 @@
 //! casts, the rest use the PAC's 8-bit accessors.
 #![allow(non_snake_case, non_upper_case_globals, dead_code)]
 
-use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
+use core::cell::Cell;
+use core::ptr::{copy_nonoverlapping, read_volatile, write_volatile};
+use core::sync::atomic::{AtomicU8, Ordering};
+
+use critical_section::{CriticalSection, Mutex};
 
 use ch32_hal::pac;
 use ch32_hal::pac::usb::vals::{EpRxResponse, EpTxResponse};
@@ -13,6 +17,7 @@ use ch32_hal::pac::usb::regs::{UepDma, UepMod, UsbBaseCtrl, UsbDevAd, UsbIntFg};
 use ch32_hal::pac::usb::Usbd;
 use ch32_hal::pac::{AFIO, GPIOC, USBFS};
 
+use crate::isr_cell::{DmaBuf, IsrOwned};
 use crate::sdk::*;
 use crate::usb_desc::*;
 use crate::usbd_composite_km::{KB_LED_Cur_Status, MCU_Sleep_Wakeup_Operate};
@@ -55,32 +60,45 @@ const USBFS_UEP_T_RES_MASK: u8 = 3 << 0;
 const USBFS_UEP_T_RES_ACK: u8 = 0 << 1;
 
 /* Variable Definition */
-pub static mut USBFS_DevConfig: u8 = 0;
-pub static mut USBFS_DevAddr: u8 = 0;
-pub static mut USBFS_DevSleepStatus: u8 = 0;
-pub static mut USBFS_DevEnumStatus: u8 = 0;
+// Only the USBFS handler touches these three.
+static USBFS_DevConfig: AtomicU8 = AtomicU8::new(0);
+static USBFS_DevAddr: AtomicU8 = AtomicU8::new(0);
+static USBFS_DevSleepStatus: AtomicU8 = AtomicU8::new(0);
+// Set by the USBFS handler, polled by the foreground.
+pub static USBFS_DevEnumStatus: AtomicU8 = AtomicU8::new(0);
 
 // USBFS_IRQHandler exclusively owns these per-interface settings.
-static mut HID_SETTINGS: HidSettings = HidSettings::new();
+static HID_SETTINGS: IsrOwned<HidSettings> = IsrOwned::new(HidSettings::new());
 
-#[repr(C, align(4))]
-pub struct Aligned4<const N: usize>(pub [u8; N]);
-
-pub static mut USBFS_EP0_Buf: Aligned4<DEF_USBD_UEP0_SIZE> = Aligned4([0; DEF_USBD_UEP0_SIZE]);
-pub static mut USBFS_EP1_Buf: Aligned4<DEF_USB_EP1_FS_SIZE> = Aligned4([0; DEF_USB_EP1_FS_SIZE]);
-pub static mut USBFS_EP2_Buf: Aligned4<DEF_USB_EP2_FS_SIZE> = Aligned4([0; DEF_USB_EP2_FS_SIZE]);
-pub static mut USBFS_EP3_Buf: Aligned4<DEF_USB_EP3_FS_SIZE> = Aligned4([0; DEF_USB_EP3_FS_SIZE]);
+// Endpoint buffers: addresses are loaded into the USBFS DMA registers, and the
+// hardware writes the contents.
+pub static USBFS_EP0_Buf: DmaBuf<DEF_USBD_UEP0_SIZE> = DmaBuf::new();
+pub static USBFS_EP1_Buf: DmaBuf<DEF_USB_EP1_FS_SIZE> = DmaBuf::new();
+pub static USBFS_EP2_Buf: DmaBuf<DEF_USB_EP2_FS_SIZE> = DmaBuf::new();
+pub static USBFS_EP3_Buf: DmaBuf<DEF_USB_EP3_FS_SIZE> = DmaBuf::new();
 
 use crate::transfer::InState;
-pub(super) static mut IN_STATE: [InState; DEF_UEP_NUM] = [InState::Idle; DEF_UEP_NUM];
+// Shared by the foreground and the USBFS handler; accessed in critical sections.
+static IN_STATE: Mutex<[Cell<InState>; DEF_UEP_NUM]> = {
+    const IDLE: Cell<InState> = Cell::new(InState::Idle);
+    Mutex::new([IDLE; DEF_UEP_NUM])
+};
+
+pub fn in_state(cs: CriticalSection, ep: u8) -> InState {
+    IN_STATE.borrow(cs)[ep as usize].get()
+}
+
+pub fn set_in_state(cs: CriticalSection, ep: u8, state: InState) {
+    IN_STATE.borrow(cs)[ep as usize].set(state);
+}
 
 /* USBFSD-> accessors */
 unsafe fn usbfsd() -> Usbd {
     Usbd::from_ptr(USBFS.as_ptr())
 }
 
-unsafe fn ep0_buf() -> *mut u8 {
-    addr_of_mut!(USBFS_EP0_Buf) as *mut u8
+fn ep0_buf() -> *mut u8 {
+    USBFS_EP0_Buf.as_mut_ptr()
 }
 
 unsafe fn uep_tx_len_wr(n: usize, v: u16) {
@@ -105,10 +123,10 @@ pub unsafe fn USBFS_Device_Endp_Init() {
     d.uep4_1_mod().write_value(UepMod(USBFS_UEP1_TX_EN));
     d.uep2_3_mod().write_value(UepMod(USBFS_UEP2_TX_EN | USBFS_UEP3_TX_EN));
 
-    d.uep0123_dma(0).write_value(UepDma(addr_of_mut!(USBFS_EP0_Buf) as usize as u32));
-    d.uep0123_dma(1).write_value(UepDma(addr_of_mut!(USBFS_EP1_Buf) as usize as u32));
-    d.uep0123_dma(2).write_value(UepDma(addr_of_mut!(USBFS_EP2_Buf) as usize as u32));
-    d.uep0123_dma(3).write_value(UepDma(addr_of_mut!(USBFS_EP3_Buf) as usize as u32));
+    d.uep0123_dma(0).write_value(UepDma(USBFS_EP0_Buf.as_mut_ptr() as usize as u32));
+    d.uep0123_dma(1).write_value(UepDma(USBFS_EP1_Buf.as_mut_ptr() as usize as u32));
+    d.uep0123_dma(2).write_value(UepDma(USBFS_EP2_Buf.as_mut_ptr() as usize as u32));
+    d.uep0123_dma(3).write_value(UepDma(USBFS_EP3_Buf.as_mut_ptr() as usize as u32));
 
     d.uep01234_ctrl(0).write(|w| {
         w.set_r_res(EpRxResponse::ACK);
@@ -119,11 +137,11 @@ pub unsafe fn USBFS_Device_Endp_Init() {
     d.uep01234_ctrl(3).write(|w| w.set_t_res(EpTxResponse::NAK));
 
     /* Clear End-points Busy Status */
-    let mut i: u8 = 0;
-    while (i as usize) < DEF_UEP_NUM {
-        write_volatile(addr_of_mut!(IN_STATE[i as usize]), InState::Reset);
-        i += 1;
-    }
+    critical_section::with(|cs| {
+        for ep in 0..DEF_UEP_NUM as u8 {
+            set_in_state(cs, ep, InState::Reset);
+        }
+    });
 }
 
 /*********************************************************************
@@ -209,7 +227,9 @@ pub unsafe fn USBFS_Device_Init(sta: FunctionalState, VDD_Voltage: PWR_VDD) {
 /*********************************************************************
  * @fn      USBFS_Endp_DataUp
  */
-pub unsafe fn USBFS_Endp_DataUp(endp: u8, pbuf: *mut u8, len: u16, mod_: u8) -> u8 {
+/// Must run inside a critical section so that the IN state and the endpoint
+/// registers change together; the caller supplies the token.
+pub unsafe fn USBFS_Endp_DataUp(cs: CriticalSection, endp: u8, pbuf: *mut u8, len: u16, mod_: u8) -> u8 {
     let mut endp_mode: u8;
     let mut buf_load_offset: u8;
     let mut uep_tx_len: *mut u16 = core::ptr::null_mut();
@@ -259,7 +279,7 @@ pub unsafe fn USBFS_Endp_DataUp(endp: u8, pbuf: *mut u8, len: u16, mod_: u8) -> 
 
     /* DMA config, endp_ctrl config, endp_len config */
     if (endp >= DEF_UEP1) && (endp <= DEF_UEP7) {
-        if matches!(read_volatile(addr_of!(IN_STATE[endp as usize])), InState::Idle | InState::Reset) {
+        if matches!(in_state(cs, endp), InState::Idle | InState::Reset) {
             if (endp == DEF_UEP1) || (endp == DEF_UEP4) {
                 /* endp1/endp4 */
                 endp_mode = d.uep4_1_mod().read().0;
@@ -341,7 +361,7 @@ pub unsafe fn USBFS_Endp_DataUp(endp: u8, pbuf: *mut u8, len: u16, mod_: u8) -> 
                         | USBFS_UEP_T_RES_ACK as u16,
                 );
                 /* Set end-point busy */
-                write_volatile(addr_of_mut!(IN_STATE[endp as usize]), InState::Armed);
+                set_in_state(cs, endp, InState::Armed);
             } else {
                 return 1;
             }
@@ -359,8 +379,7 @@ unsafe fn ep_in_complete(ep: u8) {
     let d = usbfsd();
     d.uep01234_ctrl(n).modify(|w| w.set_t_res(EpTxResponse::NAK));
     d.uep01234_ctrl(n).modify(|w| w.set_t_tog(!w.t_tog()));
-    let slot = addr_of_mut!(IN_STATE[n]);
-    write_volatile(slot, read_volatile(slot).after_in());
+    critical_section::with(|cs| set_in_state(cs, ep, in_state(cs, ep).after_in()));
 }
 
 const TOKEN_IN_EP0: u8 = USBFS_UIS_TOKEN_IN | DEF_UEP0;
@@ -377,8 +396,10 @@ const EP3_IN: u8 = DEF_UEP_IN | DEF_UEP3;
  */
 pub unsafe fn USBFS_IRQHandler() {
     // Only this interrupt handler accesses EP0 progress across tokens.
-    static mut EP0: ControlTransfer = ControlTransfer::new(SetupRequest::decode([0; 8]));
-    let control = &mut *addr_of_mut!(EP0);
+    static EP0: IsrOwned<ControlTransfer> =
+        IsrOwned::new(ControlTransfer::new(SetupRequest::decode([0; 8])));
+    // SAFETY: EP0 is only used here, and the USBFS handler does not re-enter.
+    let control = EP0.get_mut();
     let d = usbfsd();
     let intflag: UsbIntFg;
     let intst: u8;
@@ -417,7 +438,7 @@ pub unsafe fn USBFS_IRQHandler() {
                             USB_SET_ADDRESS => {
                                 d.dev_ad().write_value(UsbDevAd(
                                     (d.dev_ad().read().0 & USBFS_UDA_GP_BIT)
-                                        | read_volatile(addr_of!(USBFS_DevAddr)),
+                                        | USBFS_DevAddr.load(Ordering::Relaxed),
                                 ));
                             }
                             _ => {}
@@ -442,10 +463,7 @@ pub unsafe fn USBFS_IRQHandler() {
                             if (req_type & USB_REQ_TYP_MASK) == USB_REQ_TYP_CLASS {
                                 match control.request.code {
                                     HID_SET_REPORT => {
-                                        write_volatile(
-                                            addr_of_mut!(KB_LED_Cur_Status),
-                                            read_volatile(ep0_buf()),
-                                        );
+                                        KB_LED_Cur_Status.store(read_volatile(ep0_buf()), Ordering::Relaxed);
                                         control.limit(0);
                                     }
                                     _ => {}
@@ -487,7 +505,8 @@ pub unsafe fn USBFS_IRQHandler() {
                 if (req_type & USB_REQ_TYP_MASK) != USB_REQ_TYP_STANDARD {
                     if (req_type & USB_REQ_TYP_MASK) == USB_REQ_TYP_CLASS {
                         /* Class Request */
-                        match (&mut *addr_of_mut!(HID_SETTINGS)).handle(request) {
+                        // SAFETY: HID_SETTINGS is only used here, in the non-reentrant USBFS handler.
+                        match HID_SETTINGS.get_mut().handle(request) {
                             HidReply::Status => {}
                             HidReply::Byte(byte) => {
                                 write_volatile(ep0_buf(), byte);
@@ -513,17 +532,17 @@ pub unsafe fn USBFS_IRQHandler() {
                         }
                         /* Set usb address */
                         USB_SET_ADDRESS => {
-                            write_volatile(addr_of_mut!(USBFS_DevAddr), (req_value & 0xFF) as u8);
+                            USBFS_DevAddr.store((req_value & 0xFF) as u8, Ordering::Relaxed);
                         }
                         /* Get usb configuration now set */
                         USB_GET_CONFIGURATION => {
-                            write_volatile(ep0_buf(), read_volatile(addr_of!(USBFS_DevConfig)));
+                            write_volatile(ep0_buf(), USBFS_DevConfig.load(Ordering::Relaxed));
                             control.limit(1);
                         }
                         /* Set usb configuration to use */
                         USB_SET_CONFIGURATION => {
-                            write_volatile(addr_of_mut!(USBFS_DevConfig), (req_value & 0xFF) as u8);
-                            write_volatile(addr_of_mut!(USBFS_DevEnumStatus), 0x01);
+                            USBFS_DevConfig.store((req_value & 0xFF) as u8, Ordering::Relaxed);
+                            USBFS_DevEnumStatus.store(0x01, Ordering::Relaxed);
                         }
                         /* Clear or disable one usb feature */
                         USB_CLEAR_FEATURE => {
@@ -531,9 +550,9 @@ pub unsafe fn USBFS_IRQHandler() {
                                 /* clear one device feature */
                                 if (req_value & 0xFF) as u8 == USB_REQ_FEAT_REMOTE_WAKEUP {
                                     /* clear usb sleep status, device not prepare to sleep */
-                                    write_volatile(
-                                        addr_of_mut!(USBFS_DevSleepStatus),
-                                        read_volatile(addr_of!(USBFS_DevSleepStatus)) & !0x01,
+                                    USBFS_DevSleepStatus.store(
+                                        USBFS_DevSleepStatus.load(Ordering::Relaxed) & !0x01,
+                                        Ordering::Relaxed,
                                     );
                                 } else {
                                     errflag = 0xFF;
@@ -563,9 +582,9 @@ pub unsafe fn USBFS_IRQHandler() {
                                 if (req_value & 0xFF) as u8 == USB_REQ_FEAT_REMOTE_WAKEUP {
                                     if MyCfgDescr[7] & 0x20 != 0 {
                                         /* Set Wake-up flag, device prepare to sleep */
-                                        write_volatile(
-                                            addr_of_mut!(USBFS_DevSleepStatus),
-                                            read_volatile(addr_of!(USBFS_DevSleepStatus)) | 0x01,
+                                        USBFS_DevSleepStatus.store(
+                                            USBFS_DevSleepStatus.load(Ordering::Relaxed) | 0x01,
+                                            Ordering::Relaxed,
                                         );
                                     } else {
                                         errflag = 0xFF;
@@ -604,7 +623,7 @@ pub unsafe fn USBFS_IRQHandler() {
                             write_volatile(ep0_buf().add(1), 0x00);
 
                             if (req_type & USB_REQ_RECIP_MASK) == USB_REQ_RECIP_DEVICE {
-                                if read_volatile(addr_of!(USBFS_DevSleepStatus)) & 0x01 != 0 {
+                                if USBFS_DevSleepStatus.load(Ordering::Relaxed) & 0x01 != 0 {
                                     write_volatile(ep0_buf(), 0x02);
                                 } else {
                                     write_volatile(ep0_buf(), 0x00);
@@ -680,10 +699,10 @@ pub unsafe fn USBFS_IRQHandler() {
         d.int_fg().write(|w| w.set_transfer(true));
     } else if intflag.bus_rst() {
         /* usb reset interrupt processing */
-        write_volatile(addr_of_mut!(USBFS_DevConfig), 0);
-        write_volatile(addr_of_mut!(USBFS_DevAddr), 0);
-        write_volatile(addr_of_mut!(USBFS_DevSleepStatus), 0);
-        write_volatile(addr_of_mut!(USBFS_DevEnumStatus), 0);
+        USBFS_DevConfig.store(0, Ordering::Relaxed);
+        USBFS_DevAddr.store(0, Ordering::Relaxed);
+        USBFS_DevSleepStatus.store(0, Ordering::Relaxed);
+        USBFS_DevEnumStatus.store(0, Ordering::Relaxed);
 
         d.dev_ad().write_value(UsbDevAd(0));
         USBFS_Device_Endp_Init();
@@ -693,18 +712,18 @@ pub unsafe fn USBFS_IRQHandler() {
 
         /* usb suspend interrupt processing */
         if d.mis_st().read().suspend() {
-            write_volatile(
-                addr_of_mut!(USBFS_DevSleepStatus),
-                read_volatile(addr_of!(USBFS_DevSleepStatus)) | 0x02,
+            USBFS_DevSleepStatus.store(
+                USBFS_DevSleepStatus.load(Ordering::Relaxed) | 0x02,
+                Ordering::Relaxed,
             );
-            if read_volatile(addr_of!(USBFS_DevSleepStatus)) == 0x03 {
+            if USBFS_DevSleepStatus.load(Ordering::Relaxed) == 0x03 {
                 /* Handling usb sleep here */
                 MCU_Sleep_Wakeup_Operate();
             }
         } else {
-            write_volatile(
-                addr_of_mut!(USBFS_DevSleepStatus),
-                read_volatile(addr_of!(USBFS_DevSleepStatus)) & !0x02,
+            USBFS_DevSleepStatus.store(
+                USBFS_DevSleepStatus.load(Ordering::Relaxed) & !0x02,
+                Ordering::Relaxed,
             );
         }
     } else {

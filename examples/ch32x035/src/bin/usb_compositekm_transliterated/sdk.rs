@@ -5,12 +5,13 @@
 #![allow(non_snake_case, non_upper_case_globals, non_camel_case_types, dead_code)]
 
 use core::fmt::Write;
-use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
+use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU8, Ordering};
+use core::ptr::{read_volatile, write_volatile};
 
 use ch32_hal::pac;
 use ch32_hal::pac::{AFIO, EXTI, FLASH, GPIOA, GPIOB, GPIOC, PFIC, RCC, SYSTICK, TIM3, USART1};
 
-use crate::system_ch32x035::SystemCoreClock;
+use crate::system_ch32x035::system_core_clock;
 
 pub const ENABLE: bool = true;
 pub const DISABLE: bool = false;
@@ -115,12 +116,12 @@ pub struct GPIO_InitTypeDef {
 }
 
 pub const NVIC_PriorityGroup_1: u32 = 0x01;
-static mut NVIC_Priority_Group: u32 = 0;
+static NVIC_Priority_Group: AtomicU32 = AtomicU32::new(0);
 
 /* ---- ch32x035_misc.c / core_riscv.h ---- */
 
-pub unsafe fn NVIC_PriorityGroupConfig(NVIC_PriorityGroup: u32) {
-    write_volatile(addr_of_mut!(NVIC_Priority_Group), NVIC_PriorityGroup);
+pub fn NVIC_PriorityGroupConfig(NVIC_PriorityGroup: u32) {
+    NVIC_Priority_Group.store(NVIC_PriorityGroup, Ordering::Relaxed);
 }
 
 pub unsafe fn NVIC_SetPriority(irqn: u32, priority: u8) {
@@ -146,7 +147,7 @@ pub unsafe fn NVIC_DisableIRQ(irqn: u32) {
 
 /* INTSYSCR_INEST is enabled in the C build, so only the nesting branch is kept. */
 pub unsafe fn NVIC_Init(init: &NVIC_InitTypeDef) {
-    if read_volatile(addr_of!(NVIC_Priority_Group)) == NVIC_PriorityGroup_1 {
+    if NVIC_Priority_Group.load(Ordering::Relaxed) == NVIC_PriorityGroup_1 {
         if init.NVIC_IRQChannelPreemptionPriority == 1 {
             NVIC_SetPriority(
                 init.NVIC_IRQChannel,
@@ -266,9 +267,9 @@ pub unsafe fn GPIO_Init_GPIOB(init: &GPIO_InitTypeDef) {
 
 /* Full transliteration of the SDK's GPIO_Init (ch32x035_gpio.c), used by the
  * keyboard code. Pins 0-7 go to CFGLR, 8-15 to CFGHR, 16+ to CFGXR. */
-static mut CFGHR_tmpA: u32 = 0x44444444;
-static mut CFGHR_tmpB: u32 = 0x44444444;
-static mut CFGHR_tmpC: u32 = 0x44444444;
+static CFGHR_tmpA: AtomicU32 = AtomicU32::new(0x44444444);
+static CFGHR_tmpB: AtomicU32 = AtomicU32::new(0x44444444);
+static CFGHR_tmpC: AtomicU32 = AtomicU32::new(0x44444444);
 
 pub unsafe fn GPIO_Init(GPIOx: pac::gpio::Gpio, init: &GPIO_InitTypeDef) {
     let mut currentmode = init.GPIO_Mode & 0x0F;
@@ -300,11 +301,11 @@ pub unsafe fn GPIO_Init(GPIOx: pac::gpio::Gpio, init: &GPIO_InitTypeDef) {
         let mut tmpreg;
         if read_volatile(0x1FFFF704 as *const u32) & 0x000000F0 == 0 {
             tmpreg = if GPIOx.as_ptr() == GPIOA.as_ptr() {
-                read_volatile(addr_of!(CFGHR_tmpA))
+                CFGHR_tmpA.load(Ordering::Relaxed)
             } else if GPIOx.as_ptr() == GPIOB.as_ptr() {
-                read_volatile(addr_of!(CFGHR_tmpB))
+                CFGHR_tmpB.load(Ordering::Relaxed)
             } else {
-                read_volatile(addr_of!(CFGHR_tmpC))
+                CFGHR_tmpC.load(Ordering::Relaxed)
             };
         } else {
             tmpreg = GPIOx.cfghr().read().0;
@@ -331,11 +332,11 @@ pub unsafe fn GPIO_Init(GPIOx: pac::gpio::Gpio, init: &GPIO_InitTypeDef) {
         // writes the shadow back. Replicated as written.
         if read_volatile(0x1FFFF704 as *const u32) & ((0x000000F0u32 == 0) as u32) != 0 {
             if GPIOx.as_ptr() == GPIOA.as_ptr() {
-                write_volatile(addr_of_mut!(CFGHR_tmpA), tmpreg);
+                CFGHR_tmpA.store(tmpreg, Ordering::Relaxed);
             } else if GPIOx.as_ptr() == GPIOB.as_ptr() {
-                write_volatile(addr_of_mut!(CFGHR_tmpB), tmpreg);
+                CFGHR_tmpB.store(tmpreg, Ordering::Relaxed);
             } else {
-                write_volatile(addr_of_mut!(CFGHR_tmpC), tmpreg);
+                CFGHR_tmpC.store(tmpreg, Ordering::Relaxed);
             }
         }
     }
@@ -576,12 +577,13 @@ pub unsafe fn DBGMCU_GetCHIPID() -> u32 {
 
 /* ---- debug.c ---- */
 
-static mut p_us: u8 = 0;
-static mut p_ms: u16 = 0;
+static p_us: AtomicU8 = AtomicU8::new(0);
+static p_ms: AtomicU16 = AtomicU16::new(0);
 
-pub unsafe fn Delay_Init() {
-    write_volatile(addr_of_mut!(p_us), (SystemCoreClock / 8_000_000) as u8);
-    write_volatile(addr_of_mut!(p_ms), (read_volatile(addr_of!(p_us)) as u16) * 1000);
+pub fn Delay_Init() {
+    let us = (system_core_clock() / 8_000_000) as u8;
+    p_us.store(us, Ordering::Relaxed);
+    p_ms.store((us as u16) * 1000, Ordering::Relaxed);
 }
 
 unsafe fn delay_ticks(i: u32) {
@@ -597,11 +599,11 @@ unsafe fn delay_ticks(i: u32) {
 }
 
 pub unsafe fn Delay_Us(n: u32) {
-    delay_ticks(n * read_volatile(addr_of!(p_us)) as u32);
+    delay_ticks(n * p_us.load(Ordering::Relaxed) as u32);
 }
 
 pub unsafe fn Delay_Ms(n: u32) {
-    delay_ticks(n * read_volatile(addr_of!(p_ms)) as u32);
+    delay_ticks(n * p_ms.load(Ordering::Relaxed) as u32);
 }
 
 /* DEBUG == DEBUG_UART1: TX on PB10 */
@@ -623,7 +625,7 @@ pub unsafe fn USART_Printf_Init(baudrate: u32) {
         w.set_rtse(false);
         w.set_ctse(false);
     });
-    let apbclock = SystemCoreClock;
+    let apbclock = system_core_clock();
     let integerdivider = (25 * apbclock) / (4 * baudrate);
     let mut tmpreg = (integerdivider / 100) << 4;
     let fractionaldivider = integerdivider - (100 * (tmpreg >> 4));

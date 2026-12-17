@@ -3,7 +3,7 @@
 //! ch32_hal::rcc::init.
 #![allow(non_snake_case, non_upper_case_globals, dead_code)]
 
-use core::ptr::{addr_of_mut, write_volatile};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use ch32_hal::pac::rcc::vals::{Hpre, Mco};
 use ch32_hal::pac::RCC;
@@ -11,7 +11,13 @@ use ch32_hal::rcc;
 
 pub const HSI_VALUE: u32 = 48_000_000;
 
-pub static mut SystemCoreClock: u32 = HSI_VALUE;
+// Written by SystemCoreClockUpdate at init. Single core, no RMW needed (the
+// target has no A extension), so Relaxed load/store suffices.
+static SystemCoreClock: AtomicU32 = AtomicU32::new(HSI_VALUE);
+
+pub fn system_core_clock() -> u32 {
+    SystemCoreClock.load(Ordering::Relaxed)
+}
 
 pub unsafe fn SystemInit() {
     RCC.ctlr().modify(|w| w.set_hsion(true));
@@ -25,6 +31,6 @@ pub unsafe fn SystemInit() {
     rcc::init(rcc::Config::SYSCLK_FREQ_48MHZ_HSI);
 }
 
-pub unsafe fn SystemCoreClockUpdate() {
-    write_volatile(addr_of_mut!(SystemCoreClock), rcc::clocks().hclk.0);
+pub fn SystemCoreClockUpdate() {
+    SystemCoreClock.store(rcc::clocks().hclk.0, Ordering::Relaxed);
 }

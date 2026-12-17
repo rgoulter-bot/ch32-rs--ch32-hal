@@ -1,7 +1,7 @@
 //! keyboard_matrix.c: debounced matrix scan feeding the keymap.
 #![allow(non_snake_case, non_camel_case_types)]
 
-use core::ptr::addr_of_mut;
+use crate::isr_cell::IsrOwned;
 
 use crate::generated::*;
 use crate::smart_keymap::*;
@@ -45,14 +45,21 @@ pub unsafe fn key_state_changed(index: u32, new_state: bool) {
     }
 }
 
-pub unsafe fn keyboard_matrix_scan() {
-    // The TIM3 handler is the sole caller. State persists between scan ticks.
-    static mut RAW: [bool; KEYBOARD_MATRIX_KEY_COUNT] = [false; KEYBOARD_MATRIX_KEY_COUNT];
-    static mut DEBOUNCER: crate::debounce::MatrixDebouncer<KEYBOARD_MATRIX_KEY_COUNT> =
-        crate::debounce::MatrixDebouncer::new();
+/// State owned by the TIM3 handler, the sole caller of `keyboard_matrix_scan`.
+struct ScanState {
+    raw: [bool; KEYBOARD_MATRIX_KEY_COUNT],
+    debouncer: crate::debounce::MatrixDebouncer<KEYBOARD_MATRIX_KEY_COUNT>,
+}
 
-    let raw = &mut *addr_of_mut!(RAW);
-    keyboard_matrix_scan_raw(raw);
-    let debouncer = &mut *addr_of_mut!(DEBOUNCER);
+static SCAN_STATE: IsrOwned<ScanState> = IsrOwned::new(ScanState {
+    raw: [false; KEYBOARD_MATRIX_KEY_COUNT],
+    debouncer: crate::debounce::MatrixDebouncer::new(),
+});
+
+pub unsafe fn keyboard_matrix_scan() {
+    // SAFETY: only the TIM3 handler calls this, and it does not re-enter.
+    let state = SCAN_STATE.get_mut();
+    keyboard_matrix_scan_raw(&mut state.raw);
+    let ScanState { raw, debouncer } = state;
     debouncer.update(raw, |index, pressed| key_state_changed(index as u32, pressed));
 }
