@@ -10,7 +10,7 @@ let ch32 = inputs.rgoulter-ch32.packages.${pkgs.stdenv.system}; in
   languages = {
     rust = {
       channel = "stable";
-      components = [ "rustc" "cargo" "clippy" "llvm-tools-preview" "rustfmt" "rust-analyzer" ];
+      components = [ "rustc" "cargo" "clippy" "llvm-tools-preview" "rustfmt" "rust-analyzer" "rust-src" ];
       enable = true;
       targets = ["riscv32imc-unknown-none-elf" "riscv32imac-unknown-none-elf"];
     };
