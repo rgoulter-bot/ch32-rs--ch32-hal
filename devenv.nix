@@ -26,4 +26,13 @@ let ch32 = inputs.rgoulter-ch32.packages.${pkgs.stdenv.system}; in
 
     ch32.wchisp
   ];
+
+  git-hooks.hooks = {
+    rustfmt = {
+      enable = true;
+      files = "^src/";
+    };
+    check-toml.enable = true;
+    check-yaml.enable = true;
+  };
 }
