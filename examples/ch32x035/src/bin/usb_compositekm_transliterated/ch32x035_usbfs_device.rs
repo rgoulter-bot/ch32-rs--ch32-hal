@@ -89,13 +89,6 @@ const USBFS_UEP_R_RES_NAK: u8 = 1 << 3;
 const USBFS_UEP_R_RES_STALL: u8 = 3 << 2;
 
 /* Variable Definition */
-// Owned by the USB interrupt handler between SETUP and subsequent IN tokens.
-static mut DESCRIPTOR_REMAINING: &[u8] = &[];
-
-// Only USBFS_IRQHandler accesses the saved SETUP header.
-static mut SETUP: SetupRequest = SetupRequest::decode([0; 8]);
-pub static mut USBFS_SetupReqLen: u16 = 0;
-
 pub static mut USBFS_DevConfig: u8 = 0;
 pub static mut USBFS_DevAddr: u8 = 0;
 pub static mut USBFS_DevSleepStatus: u8 = 0;
@@ -412,6 +405,9 @@ const EP3_IN: u8 = DEF_UEP_IN | DEF_UEP3;
  * @fn      USBFS_IRQHandler
  */
 pub unsafe fn USBFS_IRQHandler() {
+    // Only this interrupt handler accesses EP0 progress across tokens.
+    static mut EP0: ControlTransfer = ControlTransfer::new(SetupRequest::decode([0; 8]));
+    let control = &mut *addr_of_mut!(EP0);
     let d = usbfsd();
     let intflag: u8;
     let intst: u8;
@@ -427,22 +423,20 @@ pub unsafe fn USBFS_IRQHandler() {
             USBFS_UIS_TOKEN_IN => match intst & (USBFS_UIS_TOKEN_MASK | USBFS_UIS_ENDP_MASK) {
                 /* end-point 0 data in interrupt */
                 TOKEN_IN_EP0 => {
-                    if read_volatile(addr_of!(USBFS_SetupReqLen)) == 0 {
+                    if control.finished() {
                         uep_ctrl_h_wr(0, USBFS_UEP_R_TOG | USBFS_UEP_R_RES_ACK);
                     }
 
-                    if (SETUP.request_type & USB_REQ_TYP_MASK)
+                    if (control.request.request_type & USB_REQ_TYP_MASK)
                         != USB_REQ_TYP_STANDARD
                     {
                         /* Non-standard request endpoint 0 Data upload */
                     } else {
-                        match SETUP.code {
+                        match control.request.code {
                             USB_GET_DESCRIPTOR => {
-                                let req_len = read_volatile(addr_of!(USBFS_SetupReqLen));
-                                let packet = descriptor_packet(&mut *addr_of_mut!(DESCRIPTOR_REMAINING), req_len);
-                                len = packet.len() as u16;
+                                let packet = control.stage_descriptor();
                                 copy_nonoverlapping(packet.as_ptr(), ep0_buf(), packet.len());
-                                write_volatile(addr_of_mut!(USBFS_SetupReqLen), req_len - len);
+                                len = control.advance_in(packet.len() as u16);
                                 uep_tx_len_wr(0, len);
                                 uep_ctrl_h_wr(0, uep_ctrl_h_rd(0) ^ USBFS_UEP_T_TOG);
                             }
@@ -469,16 +463,16 @@ pub unsafe fn USBFS_IRQHandler() {
                 /* end-point 0 data out interrupt */
                 TOKEN_OUT_EP0 => {
                     if intst & USBFS_UIS_TOG_OK != 0 {
-                        let req_type = SETUP.request_type;
+                        let req_type = control.request.request_type;
                         if (req_type & USB_REQ_TYP_MASK) != USB_REQ_TYP_STANDARD {
                             if (req_type & USB_REQ_TYP_MASK) == USB_REQ_TYP_CLASS {
-                                match SETUP.code {
+                                match control.request.code {
                                     HID_SET_REPORT => {
                                         write_volatile(
                                             addr_of_mut!(KB_LED_Cur_Status),
                                             read_volatile(ep0_buf()),
                                         );
-                                        write_volatile(addr_of_mut!(USBFS_SetupReqLen), 0);
+                                        control.limit(0);
                                     }
                                     _ => {}
                                 }
@@ -489,7 +483,7 @@ pub unsafe fn USBFS_IRQHandler() {
                         }
                     }
 
-                    if read_volatile(addr_of!(USBFS_SetupReqLen)) == 0 {
+                    if control.finished() {
                         uep_tx_len_wr(0, 0);
                         uep_ctrl_h_wr(0, USBFS_UEP_T_TOG | USBFS_UEP_T_RES_ACK);
                     }
@@ -506,8 +500,7 @@ pub unsafe fn USBFS_IRQHandler() {
                 /* Store All Setup Values */
                 // The SETUP token supplies eight bytes in the aligned EP0 DMA buffer.
                 let request = SetupRequest::decode(read_volatile(ep0_buf().cast::<[u8; 8]>()));
-                SETUP = request;
-                write_volatile(addr_of_mut!(USBFS_SetupReqLen), request.length);
+                *control = ControlTransfer::new(request);
                 len = 0;
                 errflag = 0;
 
@@ -530,18 +523,13 @@ pub unsafe fn USBFS_IRQHandler() {
                         /* get device/configuration/string/report/... descriptors */
                         USB_GET_DESCRIPTOR => {
                             if let Some(bytes) = descriptor(req_value, req_index) {
-                                len = bytes.len() as u16;
-                                if read_volatile(addr_of!(USBFS_SetupReqLen)) > len {
-                                    write_volatile(addr_of_mut!(USBFS_SetupReqLen), len);
-                                }
-                                let requested = read_volatile(addr_of!(USBFS_SetupReqLen));
-                                DESCRIPTOR_REMAINING = &bytes[..usize::from(requested)];
-                                let packet = descriptor_packet(&mut *addr_of_mut!(DESCRIPTOR_REMAINING), requested);
+                                control.select_descriptor(bytes);
+                                let packet = control.stage_descriptor();
                                 len = packet.len() as u16;
                                 copy_nonoverlapping(packet.as_ptr(), ep0_buf(), packet.len());
                             } else {
                                 errflag = 0xFF;
-                                write_volatile(addr_of_mut!(USBFS_SetupReqLen), 0);
+                                control.limit(0);
                             }
                         }
                         /* Set usb address */
@@ -551,9 +539,7 @@ pub unsafe fn USBFS_IRQHandler() {
                         /* Get usb configuration now set */
                         USB_GET_CONFIGURATION => {
                             write_volatile(ep0_buf(), read_volatile(addr_of!(USBFS_DevConfig)));
-                            if read_volatile(addr_of!(USBFS_SetupReqLen)) > 1 {
-                                write_volatile(addr_of_mut!(USBFS_SetupReqLen), 1);
-                            }
+                            control.limit(1);
                         }
                         /* Set usb configuration to use */
                         USB_SET_CONFIGURATION => {
@@ -639,9 +625,7 @@ pub unsafe fn USBFS_IRQHandler() {
                          * specified interface  */
                         USB_GET_INTERFACE => {
                             write_volatile(ep0_buf(), 0x00);
-                            if read_volatile(addr_of!(USBFS_SetupReqLen)) > 1 {
-                                write_volatile(addr_of_mut!(USBFS_SetupReqLen), 1);
-                            }
+                            control.limit(1);
                         }
                         USB_SET_INTERFACE => {}
                         /* host get status of specified device/interface/end-points */
@@ -675,9 +659,7 @@ pub unsafe fn USBFS_IRQHandler() {
                                 errflag = 0xFF;
                             }
 
-                            if read_volatile(addr_of!(USBFS_SetupReqLen)) > 2 {
-                                write_volatile(addr_of_mut!(USBFS_SetupReqLen), 2);
-                            }
+                            control.limit(2);
                         }
                         _ => {
                             errflag = 0xFF;
@@ -698,18 +680,12 @@ pub unsafe fn USBFS_IRQHandler() {
                     );
                 } else {
                     /* end-point 0 data Tx/Rx */
-                    if SETUP.request_type & DEF_UEP_IN != 0 {
-                        let req_len = read_volatile(addr_of!(USBFS_SetupReqLen));
-                        len = if req_len > DEF_USBD_UEP0_SIZE as u16 {
-                            DEF_USBD_UEP0_SIZE as u16
-                        } else {
-                            req_len
-                        };
-                        write_volatile(addr_of_mut!(USBFS_SetupReqLen), req_len - len);
+                    if control.request.request_type & DEF_UEP_IN != 0 {
+                        len = control.advance_in(DEF_USBD_UEP0_SIZE as u16);
                         uep_tx_len_wr(0, len);
                         uep_ctrl_h_wr(0, USBFS_UEP_T_TOG | USBFS_UEP_T_RES_ACK);
                     } else {
-                        if read_volatile(addr_of!(USBFS_SetupReqLen)) == 0 {
+                        if control.finished() {
                             uep_tx_len_wr(0, 0);
                             uep_ctrl_h_wr(0, USBFS_UEP_T_TOG | USBFS_UEP_T_RES_ACK);
                         } else {

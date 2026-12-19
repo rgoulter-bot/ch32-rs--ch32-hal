@@ -435,3 +435,70 @@ fn class_requests_keep_interface_settings_independent() {
     request.code = HID_SET_REPORT;
     assert!(matches!(settings.handle(request), HidReply::Status));
 }
+
+/// Progress of the control transfer currently being serviced by EP0.
+pub struct ControlTransfer {
+    pub request: SetupRequest,
+    remaining: u16,
+    descriptor_tail: &'static [u8],
+}
+
+impl ControlTransfer {
+    pub const fn new(request: SetupRequest) -> Self {
+        Self { request, remaining: request.length, descriptor_tail: &[] }
+    }
+
+    pub fn finished(&self) -> bool {
+        self.remaining == 0
+    }
+
+    pub fn limit(&mut self, available: u16) {
+        self.remaining = self.remaining.min(available);
+    }
+
+    pub fn select_descriptor(&mut self, bytes: &'static [u8]) {
+        self.remaining = usize::from(self.remaining).min(bytes.len()) as u16;
+        self.descriptor_tail = &bytes[..usize::from(self.remaining)];
+    }
+
+    // SETUP stages descriptor bytes before the common IN path charges them.
+    pub fn stage_descriptor(&mut self) -> &'static [u8] {
+        descriptor_packet(&mut self.descriptor_tail, self.remaining)
+    }
+
+    pub fn advance_in(&mut self, available: u16) -> u16 {
+        let count = self.remaining.min(available).min(DEF_USBD_UEP0_SIZE as u16);
+        self.remaining -= count;
+        count
+    }
+}
+
+#[test]
+fn setup_supersedes_an_unfinished_descriptor_read() {
+    let request = SetupRequest::decode([0x80, 6, 0, 2, 0, 0, 255, 0]);
+    let mut ep0 = ControlTransfer::new(request);
+    ep0.select_descriptor(&MyCfgDescr);
+    assert_eq!(ep0.stage_descriptor(), &MyCfgDescr[..64]);
+    assert_eq!(ep0.advance_in(64), 64);
+    assert_eq!(ep0.remaining, 20);
+
+    ep0 = ControlTransfer::new(SetupRequest { length: 8, ..request });
+    assert!(ep0.stage_descriptor().is_empty());
+    assert_eq!(ep0.remaining, 8);
+    ep0.select_descriptor(&MyDevDescr);
+    assert_eq!(ep0.stage_descriptor(), &MyDevDescr[..8]);
+    assert_eq!(ep0.advance_in(64), 8);
+    assert!(ep0.finished());
+}
+
+#[test]
+fn descriptor_continuation_and_status_stage_account_once() {
+    let mut ep0 = ControlTransfer::new(SetupRequest::decode([0x80, 6, 0, 2, 0, 0, 65, 0]));
+    ep0.select_descriptor(&MyCfgDescr);
+    for (start, end) in [(0, 64), (64, 65), (65, 65)] {
+        let packet = ep0.stage_descriptor();
+        assert_eq!(packet, &MyCfgDescr[start..end]);
+        assert_eq!(ep0.advance_in(packet.len() as u16), (end - start) as u16);
+    }
+    assert!(ep0.finished());
+}
