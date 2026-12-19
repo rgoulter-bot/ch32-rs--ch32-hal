@@ -60,9 +60,9 @@ impl<const N: usize> ReportSender<N> {
         let source = current;
         let current = current.cast::<u8>();
         let previous = previous.cast::<u8>();
-        if !self.policy.should_send(memcmp(current, previous, N) != 0, || {
+        if !self.transfer.needs_poll(|| self.policy.should_send(memcmp(current, previous, N) != 0, || {
             memcmp(current, [0; N].as_ptr(), N) != 0
-        })
+        }))
         {
             return;
         }

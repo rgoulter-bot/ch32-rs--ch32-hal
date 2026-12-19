@@ -5,6 +5,10 @@ pub struct Transfer {
 }
 
 impl Transfer {
+    pub fn needs_poll(&self, eligible: impl FnOnce() -> bool) -> bool {
+        self.pending || eligible()
+    }
+
     /// Returns true once when an accepted upload's busy flag clears.
     pub fn poll(&mut self, upload: impl FnOnce() -> bool, busy: impl FnOnce() -> bool) -> bool {
         if !self.pending {
@@ -41,4 +45,14 @@ mod tests {
         assert!(!transfer.poll(|| true, || unreachable!()));
         assert!(transfer.poll(|| unreachable!(), || false));
     }
+}
+
+#[test]
+fn pending_upload_finishes_even_when_current_report_becomes_ineligible() {
+    let mut tx = Transfer::default();
+    assert!(!tx.needs_poll(|| false));
+    assert!(!tx.poll(|| true, || unreachable!()));
+    assert!(tx.needs_poll(|| panic!("pending upload takes precedence")));
+    assert!(tx.poll(|| unreachable!(), || false));
+    assert!(!tx.needs_poll(|| false));
 }
