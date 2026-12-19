@@ -384,3 +384,54 @@ fn configuration_transfer_respects_short_requests_and_packet_boundaries() {
         assert!(descriptor_packet(&mut rest, 64).is_empty());
     }
 }
+
+pub enum HidReply {
+    Status,
+    Byte(u8),
+    Stall,
+}
+
+pub struct HidSettings {
+    idle: [u8; 3],
+    protocol: [u8; 3],
+}
+
+impl HidSettings {
+    pub const fn new() -> Self {
+        Self { idle: [0; 3], protocol: [0; 3] }
+    }
+
+    pub fn handle(&mut self, request: SetupRequest) -> HidReply {
+        if request.code == HID_SET_REPORT {
+            // The OUT stage consumes the LED byte.
+            return HidReply::Status;
+        }
+        let index = usize::from(request.index);
+        if index >= self.idle.len() {
+            return HidReply::Stall;
+        }
+        match request.code {
+            HID_SET_IDLE => self.idle[index] = (request.value >> 8) as u8,
+            HID_SET_PROTOCOL => self.protocol[index] = request.value as u8,
+            HID_GET_IDLE => return HidReply::Byte(self.idle[index]),
+            HID_GET_PROTOCOL => return HidReply::Byte(self.protocol[index]),
+            _ => return HidReply::Stall,
+        }
+        HidReply::Status
+    }
+}
+
+#[test]
+fn class_requests_keep_interface_settings_independent() {
+    let mut settings = HidSettings::new();
+    let mut request = SetupRequest::decode([0x21, HID_SET_IDLE, 1, 7, 2, 0, 0, 0]);
+    assert!(matches!(settings.handle(request), HidReply::Status));
+    request.code = HID_GET_IDLE;
+    assert!(matches!(settings.handle(request), HidReply::Byte(7)));
+    request.index = 0;
+    assert!(matches!(settings.handle(request), HidReply::Byte(0)));
+    request.index = 256;
+    assert!(matches!(settings.handle(request), HidReply::Stall));
+    request.code = HID_SET_REPORT;
+    assert!(matches!(settings.handle(request), HidReply::Status));
+}

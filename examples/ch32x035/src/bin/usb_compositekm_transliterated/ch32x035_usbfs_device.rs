@@ -101,8 +101,8 @@ pub static mut USBFS_DevAddr: u8 = 0;
 pub static mut USBFS_DevSleepStatus: u8 = 0;
 pub static mut USBFS_DevEnumStatus: u8 = 0;
 
-pub static mut USBFS_HidIdle: [u8; 3] = [0; 3];
-pub static mut USBFS_HidProtocol: [u8; 3] = [0; 3];
+// USBFS_IRQHandler exclusively owns these per-interface settings.
+static mut HID_SETTINGS: HidSettings = HidSettings::new();
 
 #[repr(C, align(4))]
 pub struct Aligned4<const N: usize>(pub [u8; N]);
@@ -515,61 +515,13 @@ pub unsafe fn USBFS_IRQHandler() {
                 if (req_type & USB_REQ_TYP_MASK) != USB_REQ_TYP_STANDARD {
                     if (req_type & USB_REQ_TYP_MASK) == USB_REQ_TYP_CLASS {
                         /* Class Request */
-                        match req_code {
-                            HID_SET_REPORT => {}
-                            HID_SET_IDLE => {
-                                if req_index == 0x00 {
-                                    write_volatile(addr_of_mut!(USBFS_HidIdle[0]), (req_value >> 8) as u8);
-                                } else if req_index == 0x01 {
-                                    write_volatile(addr_of_mut!(USBFS_HidIdle[1]), (req_value >> 8) as u8);
-                                } else if req_index == 0x02 {
-                                    write_volatile(addr_of_mut!(USBFS_HidIdle[2]), (req_value >> 8) as u8);
-                                } else {
-                                    errflag = 0xFF;
-                                }
+                        match (&mut *addr_of_mut!(HID_SETTINGS)).handle(request) {
+                            HidReply::Status => {}
+                            HidReply::Byte(byte) => {
+                                write_volatile(ep0_buf(), byte);
+                                len = 1;
                             }
-                            HID_SET_PROTOCOL => {
-                                if req_index == 0x00 {
-                                    write_volatile(addr_of_mut!(USBFS_HidProtocol[0]), req_value as u8);
-                                } else if req_index == 0x01 {
-                                    write_volatile(addr_of_mut!(USBFS_HidProtocol[1]), req_value as u8);
-                                } else if req_index == 0x02 {
-                                    write_volatile(addr_of_mut!(USBFS_HidProtocol[2]), req_value as u8);
-                                } else {
-                                    errflag = 0xFF;
-                                }
-                            }
-                            HID_GET_IDLE => {
-                                if req_index == 0x00 {
-                                    write_volatile(ep0_buf(), read_volatile(addr_of!(USBFS_HidIdle[0])));
-                                    len = 1;
-                                } else if req_index == 0x01 {
-                                    write_volatile(ep0_buf(), read_volatile(addr_of!(USBFS_HidIdle[1])));
-                                    len = 1;
-                                } else if req_index == 0x02 {
-                                    write_volatile(ep0_buf(), read_volatile(addr_of!(USBFS_HidIdle[2])));
-                                    len = 1;
-                                } else {
-                                    errflag = 0xFF;
-                                }
-                            }
-                            HID_GET_PROTOCOL => {
-                                if req_index == 0x00 {
-                                    write_volatile(ep0_buf(), read_volatile(addr_of!(USBFS_HidProtocol[0])));
-                                    len = 1;
-                                } else if req_index == 0x01 {
-                                    write_volatile(ep0_buf(), read_volatile(addr_of!(USBFS_HidProtocol[1])));
-                                    len = 1;
-                                } else if req_index == 0x02 {
-                                    write_volatile(ep0_buf(), read_volatile(addr_of!(USBFS_HidProtocol[2])));
-                                    len = 1;
-                                } else {
-                                    errflag = 0xFF;
-                                }
-                            }
-                            _ => {
-                                errflag = 0xFF;
-                            }
+                            HidReply::Stall => errflag = 0xFF,
                         }
                     }
                 } else {
