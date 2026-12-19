@@ -45,28 +45,14 @@ pub unsafe fn key_state_changed(index: u32, new_state: bool) {
     }
 }
 
-// C: keyboard_matrix.c: keyboard_matrix_scan (function statics lifted out)
-static mut debounced_state: [bool; KEYBOARD_MATRIX_KEY_COUNT] = [false; KEYBOARD_MATRIX_KEY_COUNT];
-static mut previous_raw_scan: [bool; KEYBOARD_MATRIX_KEY_COUNT] = [false; KEYBOARD_MATRIX_KEY_COUNT];
-static mut current_raw_scan: [bool; KEYBOARD_MATRIX_KEY_COUNT] = [false; KEYBOARD_MATRIX_KEY_COUNT];
-static mut debounce_counter: [u8; KEYBOARD_MATRIX_KEY_COUNT] = [0; KEYBOARD_MATRIX_KEY_COUNT];
-
 pub unsafe fn keyboard_matrix_scan() {
-    // Only the TIM3 scan handler accesses this buffer.
-    keyboard_matrix_scan_raw(&mut *addr_of_mut!(current_raw_scan));
+    // The TIM3 handler is the sole caller. State persists between scan ticks.
+    static mut RAW: [bool; KEYBOARD_MATRIX_KEY_COUNT] = [false; KEYBOARD_MATRIX_KEY_COUNT];
+    static mut DEBOUNCER: crate::debounce::MatrixDebouncer<KEYBOARD_MATRIX_KEY_COUNT> =
+        crate::debounce::MatrixDebouncer::new();
 
-    for i in 0u32..KEYBOARD_MATRIX_KEY_COUNT as u32 {
-        let i = i as usize;
-        let raw = current_raw_scan[i];
-        let (count, changed) = crate::debounce::sample(
-            debounced_state[i], previous_raw_scan[i], raw, debounce_counter[i],
-        );
-        debounce_counter[i] = count;
-        if changed {
-            key_state_changed(i as u32, raw);
-            debounced_state[i] = current_raw_scan[i];
-        }
-
-        previous_raw_scan[i] = current_raw_scan[i];
-    }
+    let raw = &mut *addr_of_mut!(RAW);
+    keyboard_matrix_scan_raw(raw);
+    let debouncer = &mut *addr_of_mut!(DEBOUNCER);
+    debouncer.update(raw, |index, pressed| key_state_changed(index as u32, pressed));
 }
