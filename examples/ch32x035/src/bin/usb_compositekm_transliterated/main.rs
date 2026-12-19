@@ -38,24 +38,26 @@ use system_ch32x035::*;
 use usbd_composite_km::*;
 
 
-struct ReportSender {
+struct ReportSender<const N: usize> {
+    submitted: [u8; N],
     endpoint: u8,
     transfer: transfer::Transfer,
     policy: ReportPolicy,
 }
 
-impl ReportSender {
+impl<const N: usize> ReportSender<N> {
     fn new(endpoint: u8, policy: ReportPolicy) -> Self {
-        Self { endpoint, policy, transfer: transfer::Transfer::default() }
+        Self { submitted: [0; N], endpoint, policy, transfer: transfer::Transfer::default() }
     }
 
     // Buffers are shared with TIM3. Keep volatile comparisons and avoid
     // borrowing the underlying arrays across an interrupt.
-    unsafe fn poll<const N: usize>(
+    unsafe fn poll(
         &mut self,
         current: *mut [u8; N],
         previous: *mut [u8; N],
     ) {
+        let source = current;
         let current = current.cast::<u8>();
         let previous = previous.cast::<u8>();
         if !self.policy.should_send(memcmp(current, previous, N) != 0, || {
@@ -66,12 +68,15 @@ impl ReportSender {
         }
         let endpoint = self.endpoint;
         if self.transfer.poll(
-            || USBFS_Endp_DataUp(endpoint, current, N as u16, DEF_UEP_CPY_LOAD) == 0,
+            || {
+                self.submitted = read_volatile(source);
+                USBFS_Endp_DataUp(endpoint, self.submitted.as_mut_ptr(), N as u16, DEF_UEP_CPY_LOAD) == 0
+            },
             || read_volatile(addr_of!(USBFS_Endp_Busy[endpoint as usize])) != 0,
         ) {
             // Preserve the existing foreground/TIM3 handoff. Busy-clear alone
             // cannot distinguish bus reset from normal completion.
-            copy_nonoverlapping(current, previous, N);
+            copy_nonoverlapping(self.submitted.as_ptr(), previous, N);
         }
     }
 }
