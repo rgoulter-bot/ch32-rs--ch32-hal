@@ -299,3 +299,49 @@ pub static MySerNumInfo: [u8; 22] = [
     0x16, 0x03, b'0', 0, b'1', 0, b'2', 0, b'3', 0, b'4', 0, b'5', 0, b'6', 0, b'7', 0, b'8', 0,
     b'9', 0,
 ];
+
+/// Descriptor bytes selected by the setup packet's wValue and wIndex.
+pub fn descriptor(value: u16, index: u16) -> Option<&'static [u8]> {
+    match (value >> 8) as u8 {
+        USB_DESCR_TYP_DEVICE => Some(&MyDevDescr),
+        USB_DESCR_TYP_CONFIG => Some(&MyCfgDescr),
+        USB_DESCR_TYP_HID => match index {
+            0 => Some(&MyCfgDescr[18..27]),
+            1 => Some(&MyCfgDescr[43..52]),
+            2 => Some(&MyCfgDescr[68..77]),
+            _ => None,
+        },
+        USB_DESCR_TYP_REPORT => match index {
+            0 => Some(&KeyRepDesc),
+            1 => Some(&MouseRepDesc),
+            2 => Some(&ConsumerRepDesc),
+            _ => None,
+        },
+        USB_DESCR_TYP_STRING => match value as u8 {
+            DEF_STRING_DESC_LANG => Some(&MyLangDescr),
+            DEF_STRING_DESC_MANU => Some(&MyManuInfo),
+            DEF_STRING_DESC_PROD => Some(&MyProdInfo),
+            DEF_STRING_DESC_SERN => Some(&MySerNumInfo),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[test]
+fn descriptor_lengths_match_the_advertised_lengths() {
+    assert_eq!(descriptor(0x0100, 0).unwrap().len(), DEF_USBD_DEVICE_DESC_LEN() as usize);
+    assert_eq!(descriptor(0x0200, 0).unwrap().len(), DEF_USBD_CONFIG_DESC_LEN() as usize);
+    for interface in 0..3 {
+        let hid = descriptor(0x2100, interface).unwrap();
+        assert_eq!(&hid[..2], &[9, 0x21]);
+        assert_eq!(descriptor(0x2200, interface).unwrap().len(), u16::from_le_bytes([hid[7], hid[8]]) as usize);
+    }
+    for index in 0..4 {
+        let string = descriptor(0x0300 + index, 0x409).unwrap();
+        assert_eq!(usize::from(string[0]), string.len());
+    }
+    for (value, index) in [(0x0304, 0), (0x2100, 3), (0x2200, 256), (0x0600, 0)] {
+        assert!(descriptor(value, index).is_none());
+    }
+}

@@ -591,93 +591,19 @@ pub unsafe fn USBFS_IRQHandler() {
                     match req_code {
                         /* get device/configuration/string/report/... descriptors */
                         USB_GET_DESCRIPTOR => {
-                            match (req_value >> 8) as u8 {
-                                /* get usb device descriptor */
-                                USB_DESCR_TYP_DEVICE => {
-                                    write_volatile(addr_of_mut!(pUSBFS_Descr), MyDevDescr.as_ptr());
-                                    len = DEF_USBD_DEVICE_DESC_LEN();
+                            if let Some(bytes) = descriptor(req_value, req_index) {
+                                len = bytes.len() as u16;
+                                if read_volatile(addr_of!(USBFS_SetupReqLen)) > len {
+                                    write_volatile(addr_of_mut!(USBFS_SetupReqLen), len);
                                 }
-                                /* get usb configuration descriptor */
-                                USB_DESCR_TYP_CONFIG => {
-                                    write_volatile(addr_of_mut!(pUSBFS_Descr), MyCfgDescr.as_ptr());
-                                    len = DEF_USBD_CONFIG_DESC_LEN();
-                                }
-                                /* get usb hid descriptor */
-                                USB_DESCR_TYP_HID => {
-                                    if req_index == 0x00 {
-                                        write_volatile(addr_of_mut!(pUSBFS_Descr), MyCfgDescr.as_ptr().add(18));
-                                        len = 9;
-                                    } else if req_index == 0x01 {
-                                        write_volatile(addr_of_mut!(pUSBFS_Descr), MyCfgDescr.as_ptr().add(43));
-                                        len = 9;
-                                    } else if req_index == 0x02 {
-                                        write_volatile(addr_of_mut!(pUSBFS_Descr), MyCfgDescr.as_ptr().add(68));
-                                        len = 9;
-                                    } else {
-                                        errflag = 0xFF;
-                                    }
-                                }
-                                /* get usb report descriptor */
-                                USB_DESCR_TYP_REPORT => {
-                                    if req_index == 0x00 {
-                                        write_volatile(addr_of_mut!(pUSBFS_Descr), KeyRepDesc.as_ptr());
-                                        len = DEF_USBD_REPORT_DESC_LEN_KB;
-                                    } else if req_index == 0x01 {
-                                        write_volatile(addr_of_mut!(pUSBFS_Descr), MouseRepDesc.as_ptr());
-                                        len = DEF_USBD_REPORT_DESC_LEN_MS;
-                                    } else if req_index == 0x02 {
-                                        write_volatile(addr_of_mut!(pUSBFS_Descr), ConsumerRepDesc.as_ptr());
-                                        len = DEF_USBD_REPORT_DESC_LEN_CONSUMER;
-                                    } else {
-                                        errflag = 0xFF;
-                                    }
-                                }
-                                /* get usb string descriptor */
-                                USB_DESCR_TYP_STRING => {
-                                    match (req_value & 0xFF) as u8 {
-                                        /* Descriptor 0, Language descriptor */
-                                        DEF_STRING_DESC_LANG => {
-                                            write_volatile(addr_of_mut!(pUSBFS_Descr), MyLangDescr.as_ptr());
-                                            len = DEF_USBD_LANG_DESC_LEN();
-                                        }
-                                        /* Descriptor 1, Manufacturers String descriptor */
-                                        DEF_STRING_DESC_MANU => {
-                                            write_volatile(addr_of_mut!(pUSBFS_Descr), MyManuInfo.as_ptr());
-                                            len = DEF_USBD_MANU_DESC_LEN();
-                                        }
-                                        /* Descriptor 2, Product String descriptor */
-                                        DEF_STRING_DESC_PROD => {
-                                            write_volatile(addr_of_mut!(pUSBFS_Descr), MyProdInfo.as_ptr());
-                                            len = DEF_USBD_PROD_DESC_LEN();
-                                        }
-                                        /* Descriptor 3, Serial-number String descriptor */
-                                        DEF_STRING_DESC_SERN => {
-                                            write_volatile(addr_of_mut!(pUSBFS_Descr), MySerNumInfo.as_ptr());
-                                            len = DEF_USBD_SN_DESC_LEN();
-                                        }
-                                        _ => {
-                                            errflag = 0xFF;
-                                        }
-                                    }
-                                }
-                                _ => {
-                                    errflag = 0xFF;
-                                }
-                            }
-
-                            /* Copy Descriptors to Endp0 DMA buffer */
-                            if read_volatile(addr_of!(USBFS_SetupReqLen)) > len {
-                                write_volatile(addr_of_mut!(USBFS_SetupReqLen), len);
-                            }
-                            let req_len = read_volatile(addr_of!(USBFS_SetupReqLen));
-                            len = if req_len >= DEF_USBD_UEP0_SIZE as u16 {
-                                DEF_USBD_UEP0_SIZE as u16
+                                let requested = read_volatile(addr_of!(USBFS_SetupReqLen));
+                                len = requested.min(DEF_USBD_UEP0_SIZE as u16);
+                                copy_nonoverlapping(bytes.as_ptr(), ep0_buf(), len as usize);
+                                write_volatile(addr_of_mut!(pUSBFS_Descr), bytes.as_ptr().add(len as usize));
                             } else {
-                                req_len
-                            };
-                            let descr = read_volatile(addr_of!(pUSBFS_Descr));
-                            copy_nonoverlapping(descr, ep0_buf(), len as usize);
-                            write_volatile(addr_of_mut!(pUSBFS_Descr), descr.add(len as usize));
+                                errflag = 0xFF;
+                                write_volatile(addr_of_mut!(USBFS_SetupReqLen), 0);
+                            }
                         }
                         /* Set usb address */
                         USB_SET_ADDRESS => {
