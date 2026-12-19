@@ -345,3 +345,23 @@ fn descriptor_lengths_match_the_advertised_lengths() {
         assert!(descriptor(value, index).is_none());
     }
 }
+
+/// Consume at most one control packet from the selected descriptor.
+pub fn descriptor_packet<'a>(remaining: &mut &'a [u8], requested: u16) -> &'a [u8] {
+    let count = remaining.len().min(usize::from(requested)).min(DEF_USBD_UEP0_SIZE);
+    let (packet, tail) = remaining.split_at(count);
+    *remaining = tail;
+    packet
+}
+
+#[test]
+fn configuration_transfer_respects_short_requests_and_packet_boundaries() {
+    for size in [0, 1, 63, 64, 65, 84, 255] {
+        let mut rest = &MyCfgDescr[..size.min(MyCfgDescr.len())];
+        let first = descriptor_packet(&mut rest, size as u16);
+        assert_eq!(first, &MyCfgDescr[..size.min(64)]);
+        let second = descriptor_packet(&mut rest, 64);
+        assert_eq!(second, &MyCfgDescr[first.len()..size.min(84)]);
+        assert!(descriptor_packet(&mut rest, 64).is_empty());
+    }
+}

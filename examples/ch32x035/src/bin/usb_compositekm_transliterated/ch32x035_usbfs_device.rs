@@ -89,7 +89,8 @@ const USBFS_UEP_R_RES_NAK: u8 = 1 << 3;
 const USBFS_UEP_R_RES_STALL: u8 = 3 << 2;
 
 /* Variable Definition */
-pub static mut pUSBFS_Descr: *const u8 = core::ptr::null();
+// Owned by the USB interrupt handler between SETUP and subsequent IN tokens.
+static mut DESCRIPTOR_REMAINING: &[u8] = &[];
 
 pub static mut USBFS_SetupReqCode: u8 = 0;
 pub static mut USBFS_SetupReqType: u8 = 0;
@@ -442,15 +443,10 @@ pub unsafe fn USBFS_IRQHandler() {
                         match read_volatile(addr_of!(USBFS_SetupReqCode)) {
                             USB_GET_DESCRIPTOR => {
                                 let req_len = read_volatile(addr_of!(USBFS_SetupReqLen));
-                                len = if req_len >= DEF_USBD_UEP0_SIZE as u16 {
-                                    DEF_USBD_UEP0_SIZE as u16
-                                } else {
-                                    req_len
-                                };
-                                let descr = read_volatile(addr_of!(pUSBFS_Descr));
-                                copy_nonoverlapping(descr, ep0_buf(), len as usize);
+                                let packet = descriptor_packet(&mut *addr_of_mut!(DESCRIPTOR_REMAINING), req_len);
+                                len = packet.len() as u16;
+                                copy_nonoverlapping(packet.as_ptr(), ep0_buf(), packet.len());
                                 write_volatile(addr_of_mut!(USBFS_SetupReqLen), req_len - len);
-                                write_volatile(addr_of_mut!(pUSBFS_Descr), descr.add(len as usize));
                                 uep_tx_len_wr(0, len);
                                 uep_ctrl_h_wr(0, uep_ctrl_h_rd(0) ^ USBFS_UEP_T_TOG);
                             }
@@ -597,9 +593,10 @@ pub unsafe fn USBFS_IRQHandler() {
                                     write_volatile(addr_of_mut!(USBFS_SetupReqLen), len);
                                 }
                                 let requested = read_volatile(addr_of!(USBFS_SetupReqLen));
-                                len = requested.min(DEF_USBD_UEP0_SIZE as u16);
-                                copy_nonoverlapping(bytes.as_ptr(), ep0_buf(), len as usize);
-                                write_volatile(addr_of_mut!(pUSBFS_Descr), bytes.as_ptr().add(len as usize));
+                                DESCRIPTOR_REMAINING = &bytes[..usize::from(requested)];
+                                let packet = descriptor_packet(&mut *addr_of_mut!(DESCRIPTOR_REMAINING), requested);
+                                len = packet.len() as u16;
+                                copy_nonoverlapping(packet.as_ptr(), ep0_buf(), packet.len());
                             } else {
                                 errflag = 0xFF;
                                 write_volatile(addr_of_mut!(USBFS_SetupReqLen), 0);
