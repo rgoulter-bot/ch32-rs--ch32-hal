@@ -1,12 +1,12 @@
 //! usbd_composite_km.c: USB keyboard and mouse processing.
 #![allow(non_snake_case, non_upper_case_globals, dead_code)]
 
-use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
+use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use crate::ch32x035_usbfs_device::*;
 use crate::printf;
 use crate::smart_keymap::{
-    KeymapHidMouseReport, KeymapHidReport, KEYMAP_HID_REPORT_CONSUMER_LEN,
+    KeymapHidMouseReport, KeymapHidReport, UsbPackets, KEYMAP_HID_REPORT_CONSUMER_LEN,
 };
 use crate::sdk::*;
 use crate::system_ch32x035::*;
@@ -116,20 +116,10 @@ pub unsafe fn TIM3_IRQHandler() {
             && memcmp(addr_of!(Mouse_Data_Pack) as *const u8, addr_of!(PREV_Mouse_Data_Pack) as *const u8, 4) == 0
         {
             crate::smart_keymap::keymap_tick(addr_of_mut!(hid_report));
-            copy_nonoverlapping(
-                addr_of!(hid_report.keyboard) as *const u8,
-                addr_of_mut!(KB_Data_Pack) as *mut u8,
-                8,
-            );
-            copy_nonoverlapping(
-                addr_of!(hid_report.consumer) as *const u8,
-                addr_of_mut!(Consumer_Data_Pack) as *mut u8,
-                KEYMAP_HID_REPORT_CONSUMER_LEN,
-            );
-            Mouse_Data_Pack[0] = hid_report.mouse.pressed_buttons;
-            Mouse_Data_Pack[1] = hid_report.mouse.x as u8;
-            Mouse_Data_Pack[2] = hid_report.mouse.y as u8;
-            Mouse_Data_Pack[3] = hid_report.mouse.vertical_scroll as u8;
+            let packets = UsbPackets::from(hid_report);
+            KB_Data_Pack = packets.keyboard;
+            Consumer_Data_Pack = packets.consumer;
+            Mouse_Data_Pack = packets.mouse;
         }
 
         /* Clear interrupt flag */
