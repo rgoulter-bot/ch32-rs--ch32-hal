@@ -10,6 +10,8 @@ use panic_halt as _;
 
 #[macro_use]
 mod sdk;
+mod report_policy;
+use report_policy::ReportPolicy;
 mod ch32x035_it;
 mod ch32x035_usbfs_device;
 mod debounce;
@@ -38,11 +40,12 @@ use usbd_composite_km::*;
 struct ReportSender {
     endpoint: u8,
     sending: bool,
+    policy: ReportPolicy,
 }
 
 impl ReportSender {
-    fn new(endpoint: u8) -> Self {
-        Self { endpoint, sending: false }
+    fn new(endpoint: u8, policy: ReportPolicy) -> Self {
+        Self { endpoint, policy, sending: false }
     }
 
     // Buffers are shared with TIM3. Keep volatile comparisons and avoid
@@ -51,12 +54,12 @@ impl ReportSender {
         &mut self,
         current: *mut [u8; N],
         previous: *mut [u8; N],
-        repeat_nonzero: bool,
     ) {
         let current = current.cast::<u8>();
         let previous = previous.cast::<u8>();
-        if memcmp(current, previous, N) == 0
-            && !(repeat_nonzero && memcmp(current, [0; N].as_ptr(), N) != 0)
+        if !self.policy.should_send(memcmp(current, previous, N) != 0, || {
+            memcmp(current, [0; N].as_ptr(), N) != 0
+        })
         {
             return;
         }
@@ -100,14 +103,14 @@ unsafe fn main() -> ! {
     USBFS_RCC_Init();
     USBFS_Device_Init(ENABLE, PWR_VDD_SupplyVoltage());
     USB_Sleep_Wakeup_CFG();
-    let mut kb = ReportSender::new(DEF_UEP1);
-    let mut mouse = ReportSender::new(DEF_UEP2);
-    let mut consumer = ReportSender::new(DEF_UEP3);
+    let mut kb = ReportSender::new(DEF_UEP1, ReportPolicy::OnChange);
+    let mut mouse = ReportSender::new(DEF_UEP2, ReportPolicy::RepeatNonzero);
+    let mut consumer = ReportSender::new(DEF_UEP3, ReportPolicy::OnChange);
     loop {
         if read_volatile(addr_of!(USBFS_DevEnumStatus)) != 0 {
-            kb.poll(addr_of_mut!(KB_Data_Pack), addr_of_mut!(PREV_KB_Data_Pack), false);
-            mouse.poll(addr_of_mut!(Mouse_Data_Pack), addr_of_mut!(PREV_Mouse_Data_Pack), true);
-            consumer.poll(addr_of_mut!(Consumer_Data_Pack), addr_of_mut!(PREV_Consumer_Data_Pack), false);
+            kb.poll(addr_of_mut!(KB_Data_Pack), addr_of_mut!(PREV_KB_Data_Pack));
+            mouse.poll(addr_of_mut!(Mouse_Data_Pack), addr_of_mut!(PREV_Mouse_Data_Pack));
+            consumer.poll(addr_of_mut!(Consumer_Data_Pack), addr_of_mut!(PREV_Consumer_Data_Pack));
 
             /* Handle keyboard lighting */
             KB_LED_Handle();
