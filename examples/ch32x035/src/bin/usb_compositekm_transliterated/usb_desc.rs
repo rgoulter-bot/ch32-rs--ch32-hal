@@ -72,13 +72,32 @@ pub const USB_DESCR_TYP_STRING: u8 = 0x03;
 pub const USB_DESCR_TYP_HID: u8 = 0x21;
 pub const USB_DESCR_TYP_REPORT: u8 = 0x22;
 
-#[repr(C)]
-pub struct USB_SETUP_REQ {
-    pub bRequestType: u8,
-    pub bRequest: u8,
-    pub wValue: u16,
-    pub wIndex: u16,
-    pub wLength: u16,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetupRequest {
+    pub request_type: u8,
+    pub code: u8,
+    pub value: u16,
+    pub index: u16,
+    pub length: u16,
+}
+
+impl SetupRequest {
+    pub const fn decode(bytes: [u8; 8]) -> Self {
+        Self {
+            request_type: bytes[0],
+            code: bytes[1],
+            value: u16::from_le_bytes([bytes[2], bytes[3]]),
+            index: u16::from_le_bytes([bytes[4], bytes[5]]),
+            length: u16::from_le_bytes([bytes[6], bytes[7]]),
+        }
+    }
+}
+
+#[test]
+fn setup_decodes_all_eight_wire_bytes() {
+    let request = SetupRequest::decode([0x81, 6, 0, 0x22, 1, 2, 0x34, 0x12]);
+    assert_eq!((request.request_type, request.code, request.value, request.index, request.length),
+               (0x81, 6, 0x2200, 0x0201, 0x1234));
 }
 
 /* Device Descriptor */
