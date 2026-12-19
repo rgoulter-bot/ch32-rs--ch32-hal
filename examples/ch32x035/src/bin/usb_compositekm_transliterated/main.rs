@@ -11,6 +11,7 @@ use panic_halt as _;
 #[macro_use]
 mod sdk;
 mod report_policy;
+mod transfer;
 use report_policy::ReportPolicy;
 mod ch32x035_it;
 mod ch32x035_usbfs_device;
@@ -39,13 +40,13 @@ use usbd_composite_km::*;
 
 struct ReportSender {
     endpoint: u8,
-    sending: bool,
+    transfer: transfer::Transfer,
     policy: ReportPolicy,
 }
 
 impl ReportSender {
     fn new(endpoint: u8, policy: ReportPolicy) -> Self {
-        Self { endpoint, policy, sending: false }
+        Self { endpoint, policy, transfer: transfer::Transfer::default() }
     }
 
     // Buffers are shared with TIM3. Keep volatile comparisons and avoid
@@ -63,12 +64,14 @@ impl ReportSender {
         {
             return;
         }
-        if !self.sending {
-            USBFS_Endp_DataUp(self.endpoint, current, N as u16, DEF_UEP_CPY_LOAD);
-            self.sending = true;
-        } else if read_volatile(addr_of!(USBFS_Endp_Busy[self.endpoint as usize])) == 0 {
+        let endpoint = self.endpoint;
+        if self.transfer.poll(
+            || USBFS_Endp_DataUp(endpoint, current, N as u16, DEF_UEP_CPY_LOAD) == 0,
+            || read_volatile(addr_of!(USBFS_Endp_Busy[endpoint as usize])) != 0,
+        ) {
+            // Preserve the existing foreground/TIM3 handoff. Busy-clear alone
+            // cannot distinguish bus reset from normal completion.
             copy_nonoverlapping(current, previous, N);
-            self.sending = false;
         }
     }
 }
