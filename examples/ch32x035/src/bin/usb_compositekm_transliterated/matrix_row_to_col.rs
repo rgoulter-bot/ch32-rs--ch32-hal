@@ -42,17 +42,17 @@ pub unsafe fn keyboard_matrix_init() {
 // C: row_to_col.c: keyboard_matrix_scan_row_for_column
 pub unsafe fn keyboard_matrix_scan_row_for_column(
     index: KeyboardMatrixCoordinate,
-    scan_buf: *mut bool,
+    scan_buf: &mut [bool; KEYBOARD_MATRIX_KEY_COUNT],
 ) {
     let row = keyboard_matrix_rows[usize::from(index.row)];
 
     if let Some(keymap_index) = index.keymap_index(&keymap_indices) {
-        *scan_buf.add(keymap_index) = row.is_low();
+        scan_buf[keymap_index] = row.is_low();
     }
 }
 
 // C: row_to_col.c: keyboard_matrix_scan_column
-pub unsafe fn keyboard_matrix_scan_column(column_index: u8, scan_buf: *mut bool) {
+pub unsafe fn keyboard_matrix_scan_column(column_index: u8, scan_buf: &mut [bool; KEYBOARD_MATRIX_KEY_COUNT]) {
     let col = keyboard_matrix_cols[column_index as usize];
 
     col.set_low();
@@ -70,7 +70,7 @@ pub unsafe fn keyboard_matrix_scan_column(column_index: u8, scan_buf: *mut bool)
 }
 
 // C: row_to_col.c: keyboard_matrix_scan_raw
-pub unsafe fn keyboard_matrix_scan_raw(scan_buf: *mut bool) {
+pub unsafe fn keyboard_matrix_scan_raw(scan_buf: &mut [bool; KEYBOARD_MATRIX_KEY_COUNT]) {
     for col_index in 0u8..KEYBOARD_MATRIX_COL_COUNT as u8 {
         keyboard_matrix_scan_column(col_index, scan_buf);
     }

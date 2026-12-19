@@ -17,7 +17,7 @@ pub unsafe fn keyboard_matrix_init() {
     }
 }
 
-pub unsafe fn keyboard_matrix_scan_raw(scan_buf: *mut bool) {
+pub unsafe fn keyboard_matrix_scan_raw(scan_buf: &mut [bool; KEYBOARD_MATRIX_KEY_COUNT]) {
     if KEYBOARD_MATRIX_IMPL_ROW_TO_COL {
         crate::matrix_row_to_col::keyboard_matrix_scan_raw(scan_buf);
     } else {
@@ -52,7 +52,8 @@ static mut current_raw_scan: [bool; KEYBOARD_MATRIX_KEY_COUNT] = [false; KEYBOAR
 static mut debounce_counter: [u8; KEYBOARD_MATRIX_KEY_COUNT] = [0; KEYBOARD_MATRIX_KEY_COUNT];
 
 pub unsafe fn keyboard_matrix_scan() {
-    keyboard_matrix_scan_raw(addr_of_mut!(current_raw_scan) as *mut bool);
+    // Only the TIM3 scan handler accesses this buffer.
+    keyboard_matrix_scan_raw(&mut *addr_of_mut!(current_raw_scan));
 
     for i in 0u32..KEYBOARD_MATRIX_KEY_COUNT as u32 {
         let i = i as usize;
