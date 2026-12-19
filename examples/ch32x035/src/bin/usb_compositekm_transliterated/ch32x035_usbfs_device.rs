@@ -114,7 +114,8 @@ pub static mut USBFS_EP1_Buf: Aligned4<DEF_USB_EP1_FS_SIZE> = Aligned4([0; DEF_U
 pub static mut USBFS_EP2_Buf: Aligned4<DEF_USB_EP2_FS_SIZE> = Aligned4([0; DEF_USB_EP2_FS_SIZE]);
 pub static mut USBFS_EP3_Buf: Aligned4<DEF_USB_EP3_FS_SIZE> = Aligned4([0; DEF_USB_EP3_FS_SIZE]);
 
-pub static mut USBFS_Endp_Busy: [u8; DEF_UEP_NUM] = [0; DEF_UEP_NUM];
+use crate::transfer::InState;
+pub(super) static mut IN_STATE: [InState; DEF_UEP_NUM] = [InState::Idle; DEF_UEP_NUM];
 
 /* USBFSD-> accessors */
 unsafe fn usbfsd() -> Usbd {
@@ -168,7 +169,7 @@ pub unsafe fn USBFS_Device_Endp_Init() {
     /* Clear End-points Busy Status */
     let mut i: u8 = 0;
     while (i as usize) < DEF_UEP_NUM {
-        write_volatile(addr_of_mut!(USBFS_Endp_Busy[i as usize]), 0);
+        write_volatile(addr_of_mut!(IN_STATE[i as usize]), InState::Reset);
         i += 1;
     }
 }
@@ -297,7 +298,7 @@ pub unsafe fn USBFS_Endp_DataUp(endp: u8, pbuf: *mut u8, len: u16, mod_: u8) -> 
 
     /* DMA config, endp_ctrl config, endp_len config */
     if (endp >= DEF_UEP1) && (endp <= DEF_UEP7) {
-        if read_volatile(addr_of!(USBFS_Endp_Busy[endp as usize])) == 0 {
+        if matches!(read_volatile(addr_of!(IN_STATE[endp as usize])), InState::Idle | InState::Reset) {
             if (endp == DEF_UEP1) || (endp == DEF_UEP4) {
                 /* endp1/endp4 */
                 endp_mode = d.uep4_1_mod().read().0;
@@ -379,7 +380,7 @@ pub unsafe fn USBFS_Endp_DataUp(endp: u8, pbuf: *mut u8, len: u16, mod_: u8) -> 
                         | USBFS_UEP_T_RES_ACK as u16,
                 );
                 /* Set end-point busy */
-                write_volatile(addr_of_mut!(USBFS_Endp_Busy[endp as usize]), 0x01);
+                write_volatile(addr_of_mut!(IN_STATE[endp as usize]), InState::Armed);
             } else {
                 return 1;
             }
@@ -392,15 +393,12 @@ pub unsafe fn USBFS_Endp_DataUp(endp: u8, pbuf: *mut u8, len: u16, mod_: u8) -> 
     0
 }
 
-unsafe fn busy_clear(ep: u8) {
-    write_volatile(addr_of_mut!(USBFS_Endp_Busy[ep as usize]), 0);
-}
-
 unsafe fn ep_in_complete(ep: u8) {
     let n = ep as usize;
     uep_ctrl_h_wr(n, (uep_ctrl_h_rd(n) & !USBFS_UEP_T_RES_MASK) | USBFS_UEP_T_RES_NAK);
     uep_ctrl_h_wr(n, uep_ctrl_h_rd(n) ^ USBFS_UEP_T_TOG);
-    busy_clear(ep);
+    let slot = addr_of_mut!(IN_STATE[n]);
+    write_volatile(slot, read_volatile(slot).after_in());
 }
 
 const TOKEN_IN_EP0: u8 = USBFS_UIS_TOKEN_IN | DEF_UEP0;

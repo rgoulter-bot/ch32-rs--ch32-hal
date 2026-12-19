@@ -3,7 +3,7 @@
 #![no_main]
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile};
+use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile, write_volatile};
 
 use ch32_hal as _;
 use panic_halt as _;
@@ -41,13 +41,12 @@ use usbd_composite_km::*;
 struct ReportSender<const N: usize> {
     submitted: [u8; N],
     endpoint: u8,
-    transfer: transfer::Transfer,
     policy: ReportPolicy,
 }
 
 impl<const N: usize> ReportSender<N> {
     fn new(endpoint: u8, policy: ReportPolicy) -> Self {
-        Self { submitted: [0; N], endpoint, policy, transfer: transfer::Transfer::default() }
+        Self { submitted: [0; N], endpoint, policy }
     }
 
     // Buffers are shared with TIM3. Keep volatile comparisons and avoid
@@ -63,26 +62,17 @@ impl<const N: usize> ReportSender<N> {
             if read_volatile(addr_of!(USBFS_DevEnumStatus)) == 0 {
                 return;
             }
-            let source = current;
-            let current = current.cast::<u8>();
-            let previous = previous.cast::<u8>();
-            if !self.transfer.needs_poll(|| self.policy.should_send(memcmp(current, previous, N) != 0, || {
-                memcmp(current, [0; N].as_ptr(), N) != 0
-            }))
-            {
-                return;
-            }
-            let endpoint = self.endpoint;
-            if self.transfer.poll(
-                || {
-                    self.submitted = read_volatile(source);
-                    USBFS_Endp_DataUp(endpoint, self.submitted.as_mut_ptr(), N as u16, DEF_UEP_CPY_LOAD) == 0
-                },
-                || read_volatile(addr_of!(USBFS_Endp_Busy[endpoint as usize])) != 0,
-            ) {
-                // Preserve the existing foreground/TIM3 handoff. Busy-clear alone
-                // cannot distinguish bus reset from normal completion.
-                copy_nonoverlapping(self.submitted.as_ptr(), previous, N);
+            let slot = addr_of_mut!(IN_STATE[self.endpoint as usize]);
+            let state = read_volatile(slot);
+            if state == transfer::InState::Complete {
+                copy_nonoverlapping(self.submitted.as_ptr(), previous.cast(), N);
+                write_volatile(slot, transfer::InState::Idle);
+            } else if state.should_submit(|| self.policy.should_send(
+                memcmp(current.cast(), previous.cast(), N) != 0,
+                || memcmp(current.cast(), [0; N].as_ptr(), N) != 0,
+            )) {
+                self.submitted = read_volatile(current);
+                USBFS_Endp_DataUp(self.endpoint, self.submitted.as_mut_ptr(), N as u16, DEF_UEP_CPY_LOAD);
             }
         });
     }

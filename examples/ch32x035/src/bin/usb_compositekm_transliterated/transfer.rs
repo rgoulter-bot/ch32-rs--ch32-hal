@@ -1,58 +1,54 @@
-//! Foreground state for one USB IN endpoint.
-#[derive(Default)]
-pub struct Transfer {
-    pending: bool,
+//! Software state of an IN endpoint, shared by the foreground and USBFS ISR.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InState {
+    Idle,
+    // The next configured host has no acknowledged report history.
+    Reset,
+    Armed,
+    Complete,
 }
 
-impl Transfer {
-    pub fn needs_poll(&self, eligible: impl FnOnce() -> bool) -> bool {
-        self.pending || eligible()
+impl InState {
+    pub fn after_in(self) -> Self {
+        if self == Self::Armed { Self::Complete } else { self }
     }
 
-    /// Returns true once when an accepted upload's busy flag clears.
-    pub fn poll(&mut self, upload: impl FnOnce() -> bool, busy: impl FnOnce() -> bool) -> bool {
-        if !self.pending {
-            self.pending = upload();
-            return false;
+    pub fn should_submit(self, eligible: impl FnOnce() -> bool) -> bool {
+        match self {
+            Self::Reset => true,
+            Self::Idle => eligible(),
+            Self::Armed | Self::Complete => false,
         }
-        if busy() {
-            return false;
-        }
-        self.pending = false;
-        true
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Transfer;
+    use super::InState::*;
 
     #[test]
-    fn rejected_upload_retries_then_waits_for_idle_before_acknowledging() {
-        let mut transfer = Transfer::default();
-        assert!(!transfer.poll(|| false, || panic!("no transfer")));
-        assert!(!transfer.poll(|| true, || panic!("just submitted")));
-        for _ in 0..3 {
-            assert!(!transfer.poll(|| panic!("duplicate upload"), || true));
-        }
-        assert!(transfer.poll(|| panic!("duplicate upload"), || false));
-        assert!(!transfer.poll(|| false, || panic!("duplicate acknowledgement")));
+    fn reset_before_in_ignores_stale_completion_and_requests_fresh_report() {
+        let cancelled = Reset;
+        assert_eq!(cancelled.after_in(), Reset);
+        assert!(cancelled.should_submit(|| false));
+        assert_eq!(Armed.after_in(), Complete);
+        assert!(!Complete.should_submit(|| true));
     }
 
     #[test]
-    fn completion_between_submission_and_next_poll_is_observed() {
-        let mut transfer = Transfer::default();
-        assert!(!transfer.poll(|| true, || unreachable!()));
-        assert!(transfer.poll(|| unreachable!(), || false));
+    fn reset_after_in_discards_the_unconsumed_completion() {
+        let mut state = Armed.after_in();
+        assert_eq!(state, Complete);
+        state = Reset;
+        assert!(state.should_submit(|| false));
+        assert_ne!(state, Complete);
     }
-}
 
-#[test]
-fn pending_upload_finishes_even_when_current_report_becomes_ineligible() {
-    let mut tx = Transfer::default();
-    assert!(!tx.needs_poll(|| false));
-    assert!(!tx.poll(|| true, || unreachable!()));
-    assert!(tx.needs_poll(|| panic!("pending upload takes precedence")));
-    assert!(tx.poll(|| unreachable!(), || false));
-    assert!(!tx.needs_poll(|| false));
+    #[test]
+    fn idle_in_and_duplicate_in_do_not_create_another_ack() {
+        assert_eq!(Idle.after_in(), Idle);
+        assert_eq!(Complete.after_in(), Complete);
+        assert!(!Idle.should_submit(|| false));
+        assert!(!Armed.should_submit(|| panic!("already submitted")));
+    }
 }
