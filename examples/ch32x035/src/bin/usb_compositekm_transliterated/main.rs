@@ -35,9 +35,6 @@ use smart_keymap::KEYMAP_HID_REPORT_CONSUMER_LEN;
 use system_ch32x035::*;
 use usbd_composite_km::*;
 
-static mut sending_kb: u8 = 0;
-static mut sending_mouse: u8 = 0;
-static mut sending_consumer: u8 = 0;
 
 // The C startup code calls SystemInit() before main().
 #[qingke_rt::entry]
@@ -69,6 +66,9 @@ unsafe fn main() -> ! {
     USBFS_RCC_Init();
     USBFS_Device_Init(ENABLE, PWR_VDD_SupplyVoltage());
     USB_Sleep_Wakeup_CFG();
+    let mut sending_kb = false;
+    let mut sending_mouse = false;
+    let mut sending_consumer = false;
     loop {
         if read_volatile(addr_of!(USBFS_DevEnumStatus)) != 0 {
             let kb = addr_of_mut!(KB_Data_Pack) as *mut u8;
@@ -80,37 +80,37 @@ unsafe fn main() -> ! {
             let zero_mouse: [u8; 4] = [0x00, 0x00, 0x00, 0x00];
 
             if memcmp(kb, prev_kb, 8) != 0 {
-                if sending_kb == 0 {
+                if !sending_kb {
                     USBFS_Endp_DataUp(DEF_UEP1, kb, 8, DEF_UEP_CPY_LOAD);
-                    sending_kb = 1;
+                    sending_kb = true;
                 } else if read_volatile(addr_of!(USBFS_Endp_Busy[DEF_UEP1 as usize])) == 0 {
                     copy_nonoverlapping(kb, prev_kb, 8);
-                    sending_kb = 0;
+                    sending_kb = false;
                 }
             }
 
             if memcmp(mouse, prev_mouse, 4) != 0 || memcmp(mouse, zero_mouse.as_ptr(), 4) != 0 {
-                if sending_mouse == 0 {
+                if !sending_mouse {
                     USBFS_Endp_DataUp(DEF_UEP2, mouse, 4, DEF_UEP_CPY_LOAD);
-                    sending_mouse = 1;
+                    sending_mouse = true;
                 } else if read_volatile(addr_of!(USBFS_Endp_Busy[DEF_UEP2 as usize])) == 0 {
                     copy_nonoverlapping(mouse, prev_mouse, 4);
-                    sending_mouse = 0;
+                    sending_mouse = false;
                 }
             }
 
             if memcmp(consumer, prev_consumer, KEYMAP_HID_REPORT_CONSUMER_LEN) != 0 {
-                if sending_consumer == 0 {
+                if !sending_consumer {
                     USBFS_Endp_DataUp(
                         DEF_UEP3,
                         consumer,
                         KEYMAP_HID_REPORT_CONSUMER_LEN as u16,
                         DEF_UEP_CPY_LOAD,
                     );
-                    sending_consumer = 1;
+                    sending_consumer = true;
                 } else if read_volatile(addr_of!(USBFS_Endp_Busy[DEF_UEP3 as usize])) == 0 {
                     copy_nonoverlapping(consumer, prev_consumer, KEYMAP_HID_REPORT_CONSUMER_LEN);
-                    sending_consumer = 0;
+                    sending_consumer = false;
                 }
             }
 
