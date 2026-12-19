@@ -108,9 +108,9 @@ unsafe fn main() -> ! {
     let mut consumer = ReportSender::new(DEF_UEP3, ReportPolicy::OnChange);
     loop {
         if read_volatile(addr_of!(USBFS_DevEnumStatus)) != 0 {
-            kb.poll(addr_of_mut!(KB_Data_Pack), addr_of_mut!(PREV_KB_Data_Pack));
-            mouse.poll(addr_of_mut!(Mouse_Data_Pack), addr_of_mut!(PREV_Mouse_Data_Pack));
-            consumer.poll(addr_of_mut!(Consumer_Data_Pack), addr_of_mut!(PREV_Consumer_Data_Pack));
+            kb.poll(addr_of_mut!(CURRENT.keyboard), addr_of_mut!(ACKNOWLEDGED.keyboard));
+            mouse.poll(addr_of_mut!(CURRENT.mouse), addr_of_mut!(ACKNOWLEDGED.mouse));
+            consumer.poll(addr_of_mut!(CURRENT.consumer), addr_of_mut!(ACKNOWLEDGED.consumer));
 
             /* Handle keyboard lighting */
             KB_LED_Handle();

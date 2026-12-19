@@ -29,13 +29,10 @@ pub static mut hid_report: KeymapHidReport = KeymapHidReport {
         horizontal_scroll: 0,
     },
 };
-pub static mut KB_Data_Pack: [u8; 8] = [0x00; 8];
-pub static mut PREV_KB_Data_Pack: [u8; 8] = [0x00; 8];
-pub static mut Consumer_Data_Pack: [u8; KEYMAP_HID_REPORT_CONSUMER_LEN] = [0x00; KEYMAP_HID_REPORT_CONSUMER_LEN];
-pub static mut PREV_Consumer_Data_Pack: [u8; KEYMAP_HID_REPORT_CONSUMER_LEN] =
-    [0x00; KEYMAP_HID_REPORT_CONSUMER_LEN];
-pub static mut Mouse_Data_Pack: [u8; 4] = [0x00; 4];
-pub static mut PREV_Mouse_Data_Pack: [u8; 4] = [0x00; 4];
+// TIM3 produces the current reports. The foreground acknowledges each endpoint
+// independently after its busy flag clears.
+pub static mut CURRENT: UsbPackets = UsbPackets::RELEASED;
+pub static mut ACKNOWLEDGED: UsbPackets = UsbPackets::RELEASED;
 pub static mut KB_LED_Last_Status: u8 = 0x00;
 pub static mut KB_LED_Cur_Status: u8 = 0x00;
 
@@ -107,19 +104,16 @@ pub unsafe fn TIM3_IRQHandler() {
             crate::keyboard_led::keyboard_led_tick();
         }
 
-        if memcmp(addr_of!(KB_Data_Pack) as *const u8, addr_of!(PREV_KB_Data_Pack) as *const u8, 8) == 0
+        if memcmp(addr_of!(CURRENT.keyboard) as *const u8, addr_of!(ACKNOWLEDGED.keyboard) as *const u8, 8) == 0
             && memcmp(
-                addr_of!(Consumer_Data_Pack) as *const u8,
-                addr_of!(PREV_Consumer_Data_Pack) as *const u8,
+                addr_of!(CURRENT.consumer) as *const u8,
+                addr_of!(ACKNOWLEDGED.consumer) as *const u8,
                 KEYMAP_HID_REPORT_CONSUMER_LEN,
             ) == 0
-            && memcmp(addr_of!(Mouse_Data_Pack) as *const u8, addr_of!(PREV_Mouse_Data_Pack) as *const u8, 4) == 0
+            && memcmp(addr_of!(CURRENT.mouse) as *const u8, addr_of!(ACKNOWLEDGED.mouse) as *const u8, 4) == 0
         {
             crate::smart_keymap::keymap_tick(addr_of_mut!(hid_report));
-            let packets = UsbPackets::from(hid_report);
-            KB_Data_Pack = packets.keyboard;
-            Consumer_Data_Pack = packets.consumer;
-            Mouse_Data_Pack = packets.mouse;
+            CURRENT = UsbPackets::from(hid_report);
         }
 
         /* Clear interrupt flag */

@@ -106,6 +106,14 @@ pub struct UsbPackets {
     pub mouse: [u8; 4],
 }
 
+impl UsbPackets {
+    pub const RELEASED: Self = Self {
+        keyboard: [0; KEYMAP_HID_REPORT_KEYBOARD_LEN],
+        consumer: [0; KEYMAP_HID_REPORT_CONSUMER_LEN],
+        mouse: [0; 4],
+    };
+}
+
 impl From<KeymapHidReport> for UsbPackets {
     fn from(report: KeymapHidReport) -> Self {
         let mouse = report.mouse;
