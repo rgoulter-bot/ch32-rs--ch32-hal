@@ -5,29 +5,25 @@
 
 use ch32_hal as hal;
 use embassy_executor::Spawner;
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
-use hal::{
-    gpio::{AnyPin, Level, Output, Pin},
-    println,
-};
+use hal::gpio::{Level, Output};
+use hal::pac::{Interrupt, RCC, TIM3};
+use hal::peripherals::PB12;
+use hal::{println, Peri};
 use qingke_rt::interrupt;
 
 static TIMER_SIGNAL: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 #[interrupt]
 fn TIM3() {
-    // Signal the blinker task
+    TIM3.intfr().write_value(hal::pac::timer::regs::Intfr(!1));
     TIMER_SIGNAL.signal(());
-    // Clear the interrupt flag
-    unsafe {
-        let regs = hal::pac::Peripherals::steal().TIM3.regs_gp16();
-        regs.statr().modify(|w| w.set_uif(false));
-    }
 }
 
 #[embassy_executor::task]
-async fn blink(pin: AnyPin) {
+async fn blink(pin: Peri<'static, PB12>) {
     let mut led = Output::new(pin, Level::Low, Default::default());
 
     loop {
@@ -42,31 +38,28 @@ async fn main(spawner: Spawner) -> ! {
     let p = hal::init(Default::default());
 
     // GPIO
-    spawner.spawn(blink(p.PB12.degrade())).unwrap();
+    spawner.spawn(blink(p.PB12).unwrap());
 
     // Setup TIM3 for 2Hz update frequency
     // 1. Enable TIM3 clock
     // NOTE: This is for ch32x0 series. Other series might have different RCC registers.
-    unsafe {
-        let rcc = &*hal::pac::RCC::ptr();
-        rcc.apb1pcenr().modify(|w| w.set_tim3en(true));
-    }
-
-    let tim3 = p.TIM3;
+    RCC.apb1pcenr().modify(|w| w.set_tim3en(true));
 
     // 2. Set prescaler and auto-reload for 2 Hz
     // System clock is 48MHz by default.
     // 48_000_000 / (47999 + 1) / (499 + 1) = 2 Hz => 0.5s period
-    let regs = tim3.regs_gp16();
-    regs.psc().write(|w| w.set_psc(47999));
-    regs.arr().write(|w| w.set_arr(499));
+    let regs = TIM3;
+    regs.psc().write_value(47999);
+    regs.atrlr().write_value(499);
+    regs.swevgr().write(|w| w.set_ug(true));
+    regs.intfr().write_value(hal::pac::timer::regs::Intfr(!1));
 
     // 3. Enable update interrupt
-    regs.dier().modify(|w| w.set_uie(true));
+    regs.dmaintenr().modify(|w| w.set_uie(true));
 
     // 4. Enable TIM3 interrupt in PFIC
     unsafe {
-        qingke::pfic::PFIC::unmask(hal::pac::Interrupt::TIM3);
+        qingke::pfic::enable_interrupt(Interrupt::TIM3 as u8);
     }
 
     // 5. Enable timer
