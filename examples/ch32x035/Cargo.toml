@@ -3,6 +3,14 @@ name = "ch32x035-examples"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+external-smart-keymap = []
+
+[[bin]]
+name = "usb_compositekm_transliterated"
+path = "src/bin/usb_compositekm_transliterated/main.rs"
+required-features = ["external-smart-keymap"]
+
 [dependencies]
 ch32-hal = { path = "../../", features = [
     "ch32x035f7p6",

@@ -122,3 +122,7 @@ jobs:
           git clone https://github.com/ch32-rs/ch32-metapac.git
       - name: Build
         run: cd examples/${{ matrix.example }} && ${{ matrix.cmd || 'cargo build --release' }}
+      - name: Check CH32X keyboard without the external keymap archive
+        if: matrix.example == 'ch32x035'
+        working-directory: examples/ch32x035
+        run: cargo check --bin usb_compositekm_transliterated --features external-smart-keymap
